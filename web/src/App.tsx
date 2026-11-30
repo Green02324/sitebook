@@ -18,6 +18,7 @@ import { AdminUsers } from "./pages/AdminUsers";
 import { OverheadPage } from "./pages/OverheadPage";
 import { AnnualReportPage } from "./pages/AnnualReportPage";
 import { ConsultingPage } from "./pages/ConsultingPage";
+import { NewProjectPage } from "./pages/NewProjectPage";
 import { ConsultingDetailPage } from "./pages/ConsultingDetailPage";
 import { api } from "./api";
 import type { User } from "./types";
@@ -66,6 +67,7 @@ function App() {
             <Route path="/" element={<Navigate to="/dashboard" replace />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/projects" element={<ProjectsList />} />
+            <Route path="/projects/new" element={<NewProjectPage />} />
             <Route path="/projects/:projectId" element={<ProjectDetail />}>
               {projectTabRoutes}
             </Route>

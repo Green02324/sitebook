@@ -54,6 +54,8 @@ export interface EstimateData {
   credits: EstimateLine[];
   totalDebitCents: number;
   totalCreditCents: number;
+  // Phased jobs only: what's added on top of cost to reach the client price.
+  markup?: { profitCents: number; contingencyCents: number; priceCents: number };
 }
 
 export interface ComparisonRowData {
@@ -340,6 +342,15 @@ class PdfBuilder {
     return lines;
   }
 
+  // Word-wrapped body text, indented under the line above it.
+  paragraph(str: string) {
+    for (const line of this.wrap(this.safe(str), PAGE_SIZE[0] - MARGIN * 2 - 12, 10)) {
+      this.ensureSpace();
+      this.page.drawText(line, { x: MARGIN + 12, y: this.y, size: 10, font: this.font, color: MUTED });
+      this.y -= 14;
+    }
+  }
+
   rule() {
     this.ensureSpace();
     this.page.drawLine({ start: { x: MARGIN, y: this.y + 4 }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y + 4 }, thickness: 0.5, color: RULE });
@@ -426,6 +437,11 @@ export async function buildEstimatePdf(data: EstimateData): Promise<Uint8Array> 
   );
   b.gap(10);
   b.row("Total Estimated Cost", formatCents(data.totalDebitCents), { bold: true });
+  if (data.markup) {
+    b.row("Profit", formatCents(data.markup.profitCents));
+    b.row("Contingency", formatCents(data.markup.contingencyCents));
+    b.row("Client Price", formatCents(data.markup.priceCents), { bold: true });
+  }
 
   // Only shown when the estimate actually has quoted revenue on it; an
   // estimate with no credit lines stays a pure cost sheet.
@@ -741,5 +757,49 @@ export async function buildConsultingPdf(data: ConsultingPdfData): Promise<Uint8
     );
   }
 
+  return b.save();
+}
+
+export interface ClientEstimateData {
+  projectName: string;
+  jobNumber: string | null;
+  contractorName: string;
+  clientNames: string[];
+  address: string | null;
+  summary: string | null;
+  generatedAt: string;
+  // Names only — this printout deliberately has no per-line or per-phase money.
+  phases: { name: string; trades: string[] }[];
+  totalCents: number;
+}
+
+// What the client sees: the scope, phase by phase, and one price.
+export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<Uint8Array> {
+  const b = await PdfBuilder.create();
+
+  b.heading(data.projectName);
+  b.text("Estimate", { size: 13, color: INK });
+  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
+  b.text(`Contractor: ${data.contractorName}`);
+  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
+  if (data.address) b.text(data.address);
+  b.text(`Date: ${data.generatedAt}`);
+  if (data.summary) {
+    b.gap(8);
+    b.subheading("Project summary");
+    b.paragraph(data.summary);
+  }
+
+  b.gap(8);
+  b.subheading("Scope of work");
+  for (const phase of data.phases) {
+    b.gap(4);
+    b.text(phase.name, { size: 11, color: INK });
+    b.paragraph(phase.trades.join(", "));
+  }
+
+  b.gap(10);
+  b.rule();
+  b.row("Total project price", formatCents(data.totalCents), { bold: true });
   return b.save();
 }

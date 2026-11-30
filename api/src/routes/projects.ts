@@ -7,6 +7,8 @@ import { buildProjectReportPdf, buildEstimatePdf, buildComparisonPdf, type Repor
 import { profitPercent } from "../lib/money";
 import categoriesRouter from "./categories";
 import transactionsRouter from "./transactions";
+import planRouter, { loadPlan } from "./plan";
+import { parsePhases } from "./templates";
 import type { Prisma, ProjectStatus } from "@prisma/client";
 
 interface ProjectFieldsInput {
@@ -78,6 +80,116 @@ router.post(
   }),
 );
 
+// Next free "YYYY-NNN" for this user.
+async function nextJobNumber(userId: string): Promise<string> {
+  const year = new Date().getUTCFullYear();
+  const rows = await prisma.project.findMany({
+    where: { userId, jobNumber: { startsWith: `${year}-` } },
+    select: { jobNumber: true },
+  });
+  const highest = rows.reduce((m, r) => Math.max(m, Number(r.jobNumber!.slice(5)) || 0), 0);
+  return `${year}-${String(highest + 1).padStart(3, "0")}`;
+}
+
+router.get(
+  "/next-job-number",
+  ah(async (req, res) => {
+    res.json({ jobNumber: await nextJobNumber(req.user!.id) });
+  }),
+);
+
+interface Contact {
+  name?: string;
+  phone?: string;
+  email?: string;
+}
+
+// The walkthrough's "create" button: the job, its phases and trades, and the
+// payment schedule, all or nothing.
+router.post(
+  "/phased",
+  ah(async (req, res) => {
+    const body = req.body as ProjectFieldsInput & {
+      jobNumber?: string;
+      typeNames?: string[];
+      phases?: unknown;
+      extraContacts?: Contact[];
+      milestones?: { label?: string; timing?: string; phaseName?: string | null }[];
+    };
+    const name = body.name?.trim();
+    const phases = parsePhases(body.phases);
+    if (!name) {
+      res.status(400).json({ error: "Give the job a name" });
+      return;
+    }
+    if (!phases || phases.length === 0) {
+      res.status(400).json({ error: "Choose at least one phase" });
+      return;
+    }
+    const userId = req.user!.id;
+    const jobNumber = body.jobNumber?.trim() || (await nextJobNumber(userId));
+    const extraContacts = (body.extraContacts ?? [])
+      .map((c) => ({ name: c.name?.trim() || "", phone: c.phone?.trim() || "", email: c.email?.trim() || "" }))
+      .filter((c) => c.name || c.phone || c.email);
+
+    const projectId = await prisma.$transaction(
+      async (tx) => {
+        const project = await tx.project.create({
+          data: {
+            userId,
+            name,
+            jobNumber,
+            isPhased: true,
+            typeNames: (body.typeNames ?? []).filter((t) => typeof t === "string"),
+            description: body.description?.trim() || null,
+            clientName: body.clientName?.trim() || null,
+            clientPhone: body.clientPhone?.trim() || null,
+            clientEmail: body.clientEmail?.trim() || null,
+            address: body.address?.trim() || null,
+            startDate: body.startDate ? new Date(body.startDate) : null,
+            targetCompletionDate: body.targetCompletionDate ? new Date(body.targetCompletionDate) : null,
+            extraContacts: extraContacts.length > 0 ? extraContacts : undefined,
+          },
+        });
+
+        const tradeNames = [...new Set(phases.flatMap((p) => p.trades))];
+        await tx.category.createMany({ data: tradeNames.map((t) => ({ projectId: project.id, name: t })) });
+        const categories = await tx.category.findMany({ where: { projectId: project.id } });
+        const categoryId = new Map(categories.map((c) => [c.name, c.id]));
+
+        const phaseId = new Map<string, string>();
+        for (const [index, phase] of phases.entries()) {
+          const created = await tx.projectPhase.create({ data: { projectId: project.id, name: phase.name, sortOrder: index } });
+          phaseId.set(phase.name, created.id);
+          await tx.phaseTrade.createMany({
+            data: phase.trades.map((t, i) => ({ phaseId: created.id, categoryId: categoryId.get(t)!, sortOrder: i })),
+          });
+        }
+
+        const milestones = (body.milestones ?? []).filter(
+          (m) => m.label?.trim() && (m.timing === "SIGNING" || m.timing === "END" || (m.timing === "BEFORE_PHASE" && phaseId.has(m.phaseName ?? ""))),
+        );
+        if (milestones.length > 0) {
+          await tx.paymentMilestone.createMany({
+            data: milestones.map((m, i) => ({
+              projectId: project.id,
+              label: m.label!.trim(),
+              timing: m.timing!,
+              phaseId: m.timing === "BEFORE_PHASE" ? phaseId.get(m.phaseName!)! : null,
+              sortOrder: i,
+            })),
+          });
+        }
+        return project.id;
+      },
+      { timeout: 30000 },
+    );
+
+    const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    res.status(201).json(project);
+  }),
+);
+
 router.get("/:id", (req, res) => {
   res.json(req.project);
 });
@@ -97,6 +209,13 @@ router.put(
     if (body.startDate !== undefined) data.startDate = body.startDate ? new Date(body.startDate) : null;
     if (body.targetCompletionDate !== undefined) data.targetCompletionDate = body.targetCompletionDate ? new Date(body.targetCompletionDate) : null;
     if (body.contractAmountCents !== undefined) data.contractAmountCents = body.contractAmountCents;
+    const { jobNumber, extraContacts } = req.body as { jobNumber?: string | null; extraContacts?: { name?: string; phone?: string; email?: string }[] };
+    if (jobNumber !== undefined) data.jobNumber = jobNumber?.trim() || null;
+    if (Array.isArray(extraContacts)) {
+      data.extraContacts = extraContacts
+        .map((c) => ({ name: c.name?.trim() || "", phone: c.phone?.trim() || "", email: c.email?.trim() || "" }))
+        .filter((c) => c.name || c.phone || c.email);
+    }
     const project = await prisma.project.update({ where: { id: req.project!.id }, data });
     res.json(project);
   }),
@@ -145,6 +264,16 @@ router.get(
       description: t.description,
       amountCents: t.amountCents,
     });
+    // A phased job prints in phase order, with profit and contingency under it.
+    const plan = req.project!.isPhased ? await loadPlan(req.project!.id) : null;
+    if (plan) {
+      const rank = new Map(plan.phases.map((p, i) => [p.id, i]));
+      transactions.sort(
+        (a, b) =>
+          (rank.get(a.phaseId ?? "") ?? rank.size) - (rank.get(b.phaseId ?? "") ?? rank.size) ||
+          (a.category?.name ?? "").localeCompare(b.category?.name ?? ""),
+      );
+    }
     const debits = transactions.filter((t) => t.type === "DEBIT").map(toLine);
     const credits = transactions.filter((t) => t.type === "CREDIT").map(toLine);
     const owner = await prisma.user.findUnique({ where: { id: req.project!.userId } });
@@ -159,6 +288,9 @@ router.get(
       credits,
       totalDebitCents: debits.reduce((s, l) => s + l.amountCents, 0),
       totalCreditCents: credits.reduce((s, l) => s + l.amountCents, 0),
+      markup: plan
+        ? { profitCents: plan.totals.profitCents, contingencyCents: plan.totals.contingencyCents, priceCents: plan.totals.priceCents }
+        : undefined,
     });
 
     const safeName = req.project!.name.replace(/[^a-z0-9-_ ]/gi, "");
@@ -311,6 +443,7 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
   };
 }
 
+router.use("/:id/plan", planRouter);
 router.use("/:id/categories", categoriesRouter);
 router.use("/:id/transactions", transactionsRouter);
 

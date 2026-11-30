@@ -33,3 +33,12 @@ export function setTheme(theme: Theme) {
   }
   applyTheme(theme);
 }
+
+// In Auto, follow the phone as it flips between light and dark (e.g. at
+// sunset). Registered once for the whole app: the switch itself lives in a menu
+// that isn't on screen most of the time on a phone.
+export function watchDeviceTheme() {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (getTheme() === "system") applyTheme("system");
+  });
+}

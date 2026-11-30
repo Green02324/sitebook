@@ -105,7 +105,8 @@ export function ProjectDetail() {
             <h1 className="text-2xl font-bold text-slate-900">{project.name}</h1>
             <ProjectStatusBadge status={project.status} />
           </div>
-          {project.description && <p className="mt-1 text-sm text-slate-500">{project.description}</p>}
+          {project.jobNumber && <div className="mt-1 text-xs font-medium text-slate-500">Job {project.jobNumber}</div>}
+          {project.description && <p className="mt-1 whitespace-pre-line text-sm text-slate-500">{project.description}</p>}
           <ProjectInfoLine project={project} />
         </div>
         <div className="flex flex-wrap gap-2">
@@ -116,7 +117,7 @@ export function ProjectDetail() {
             >
               Report
             </NavLink>
-          ) : (
+          ) : activeTab === "estimate" && project.isPhased ? null : (
             <button
               onClick={handlePrint}
               disabled={printing}
@@ -138,7 +139,7 @@ export function ProjectDetail() {
               onClick={() => setShowSettings(true)}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
-              Categories
+              {project.isPhased ? "Trades" : "Categories"}
             </button>
           )}
           {!view.readOnly && (
@@ -205,6 +206,11 @@ function ProjectInfoLine({ project }: { project: Project }) {
           {project.clientName && <span className="text-base font-bold text-slate-900">{project.clientName}</span>}
           {project.clientPhone && <span className="text-sm font-bold text-slate-700">{project.clientPhone}</span>}
           {project.clientEmail && <span className="text-xs text-slate-500">{project.clientEmail}</span>}
+          {project.extraContacts?.map((c, i) => (
+            <span key={i} className="text-sm text-slate-700">
+              {[c.name, c.phone, c.email].filter(Boolean).join(" · ")}
+            </span>
+          ))}
           {project.address && (
             <a
               href={mapsUrl(project.address)}

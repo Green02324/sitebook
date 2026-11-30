@@ -1,0 +1,412 @@
+// A phased job's estimate: phases, the trades in each, labor/material figures,
+// extra items, profit and contingency, and the payment schedule.
+// Mounted at /api/projects/:id/plan — req.project is already loaded and scoped
+// to the viewer, and writes only ever reach the signed-in user's own jobs.
+
+import { Router } from "express";
+import type { Request, Response } from "express";
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../lib/prisma";
+import { ah } from "../lib/asyncHandler";
+import { priceFor, suggestPayments } from "../lib/estimate";
+import { buildClientEstimatePdf } from "../lib/pdf";
+
+const router = Router({ mergeParams: true });
+
+function cleanName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().slice(0, 80);
+  return trimmed === "" ? null : trimmed;
+}
+
+function wholeCents(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2_000_000_000;
+}
+
+export async function loadPlan(projectId: string) {
+  const [project, phases, lines, milestones] = await Promise.all([
+    prisma.project.findUniqueOrThrow({ where: { id: projectId } }),
+    prisma.projectPhase.findMany({
+      where: { projectId },
+      orderBy: { sortOrder: "asc" },
+      include: { trades: { orderBy: { sortOrder: "asc" }, include: { category: true } } },
+    }),
+    prisma.transaction.findMany({ where: { projectId, mode: "ESTIMATE", type: "DEBIT" }, orderBy: { createdAt: "asc" } }),
+    prisma.paymentMilestone.findMany({ where: { projectId }, orderBy: { sortOrder: "asc" } }),
+  ]);
+
+  const phaseViews = phases.map((phase) => {
+    const trades = phase.trades.map((t) => {
+      const mine = lines.filter((l) => l.phaseId === phase.id && l.categoryId === t.categoryId);
+      const sum = (kind: string) => mine.filter((l) => l.costKind === kind).reduce((s, l) => s + l.amountCents, 0);
+      const items = mine
+        .filter((l) => l.costKind !== "LABOR" && l.costKind !== "MATERIAL")
+        .map((l) => ({ id: l.id, description: l.description, amountCents: l.amountCents }));
+      return {
+        categoryId: t.categoryId,
+        name: t.category.name,
+        laborCents: sum("LABOR"),
+        materialCents: sum("MATERIAL"),
+        items,
+        totalCents: mine.reduce((s, l) => s + l.amountCents, 0),
+      };
+    });
+    const linesCents = trades.reduce((s, t) => s + t.totalCents, 0);
+    return { id: phase.id, name: phase.name, trades, ...priceFor(linesCents, project.profitBps, project.contingencyBps) };
+  });
+
+  const total = (key: "linesCents" | "profitCents" | "contingencyCents" | "priceCents") => phaseViews.reduce((s, p) => s + p[key], 0);
+  const suggested = suggestPayments(milestones, phaseViews);
+
+  return {
+    profitBps: project.profitBps,
+    contingencyBps: project.contingencyBps,
+    typeNames: project.typeNames,
+    phases: phaseViews,
+    totals: {
+      linesCents: total("linesCents"),
+      profitCents: total("profitCents"),
+      contingencyCents: total("contingencyCents"),
+      priceCents: total("priceCents"),
+    },
+    milestones: milestones.map((m) => ({
+      id: m.id,
+      label: m.label,
+      timing: m.timing,
+      phaseId: m.phaseId,
+      amountCents: m.amountCents,
+      suggestedCents: suggested.get(m.id) ?? 0,
+    })),
+  };
+}
+
+async function reply(req: Request, res: Response, status = 200) {
+  res.status(status).json(await loadPlan(req.project!.id));
+}
+
+router.use((req, res, next) => {
+  if (!req.project!.isPhased) {
+    res.status(400).json({ error: "This job doesn't use phases" });
+    return;
+  }
+  next();
+});
+
+router.get(
+  "/",
+  ah(async (req, res) => reply(req, res)),
+);
+
+router.put(
+  "/settings",
+  ah(async (req, res) => {
+    const { profitBps, contingencyBps } = req.body as { profitBps?: number; contingencyBps?: number };
+    const data: Prisma.ProjectUpdateInput = {};
+    for (const [key, value] of Object.entries({ profitBps, contingencyBps })) {
+      if (value === undefined) continue;
+      if (!Number.isInteger(value) || value < 0 || value > 100000) {
+        res.status(400).json({ error: "Percentages must be between 0 and 1000" });
+        return;
+      }
+      data[key as "profitBps" | "contingencyBps"] = value;
+    }
+    await prisma.project.update({ where: { id: req.project!.id }, data });
+    await reply(req, res);
+  }),
+);
+
+// --- Phases ----------------------------------------------------------------
+
+const findPhase = (req: Request) =>
+  prisma.projectPhase.findFirst({ where: { id: req.params.phaseId, projectId: req.project!.id } });
+
+router.post(
+  "/phases",
+  ah(async (req, res) => {
+    const name = cleanName(req.body?.name);
+    if (!name) {
+      res.status(400).json({ error: "Phase name is required" });
+      return;
+    }
+    const existing = await prisma.projectPhase.findMany({ where: { projectId: req.project!.id } });
+    if (existing.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+      res.status(409).json({ error: "That phase is already on this job" });
+      return;
+    }
+    const sortOrder = existing.reduce((m, p) => Math.max(m, p.sortOrder), -1) + 1;
+    await prisma.projectPhase.create({ data: { projectId: req.project!.id, name, sortOrder } });
+    await reply(req, res, 201);
+  }),
+);
+
+router.put(
+  "/phases/:phaseId",
+  ah(async (req, res) => {
+    const phase = await findPhase(req);
+    if (!phase) {
+      res.status(404).json({ error: "Phase not found" });
+      return;
+    }
+    const { move } = req.body as { move?: "up" | "down" };
+    const name = req.body?.name === undefined ? null : cleanName(req.body.name);
+    if (name) {
+      await prisma.$transaction([
+        prisma.projectPhase.update({ where: { id: phase.id }, data: { name } }),
+        prisma.transaction.updateMany({ where: { phaseId: phase.id }, data: { phase: name } }),
+      ]);
+    }
+    if (move === "up" || move === "down") {
+      const all = await prisma.projectPhase.findMany({ where: { projectId: req.project!.id }, orderBy: { sortOrder: "asc" } });
+      const from = all.findIndex((p) => p.id === phase.id);
+      const to = move === "up" ? from - 1 : from + 1;
+      if (to >= 0 && to < all.length) {
+        [all[from], all[to]] = [all[to], all[from]];
+        await prisma.$transaction(all.map((p, i) => prisma.projectPhase.update({ where: { id: p.id }, data: { sortOrder: i } })));
+      }
+    }
+    await reply(req, res);
+  }),
+);
+
+// Removing a phase takes its estimate figures with it. Actual entries are never
+// deleted here — only estimate lines.
+router.delete(
+  "/phases/:phaseId",
+  ah(async (req, res) => {
+    const phase = await findPhase(req);
+    if (!phase) {
+      res.status(404).json({ error: "Phase not found" });
+      return;
+    }
+    await prisma.$transaction([
+      prisma.transaction.deleteMany({ where: { phaseId: phase.id, mode: "ESTIMATE" } }),
+      prisma.projectPhase.delete({ where: { id: phase.id } }),
+    ]);
+    await reply(req, res);
+  }),
+);
+
+// --- Trades within a phase -------------------------------------------------
+
+router.post(
+  "/phases/:phaseId/trades",
+  ah(async (req, res) => {
+    const phase = await findPhase(req);
+    const name = cleanName(req.body?.name);
+    if (!phase || !name) {
+      res.status(400).json({ error: "A phase and trade name are required" });
+      return;
+    }
+    const projectId = req.project!.id;
+    const category = await prisma.category.upsert({
+      where: { projectId_name: { projectId, name } },
+      create: { projectId, name },
+      update: {},
+    });
+    const count = await prisma.phaseTrade.count({ where: { phaseId: phase.id } });
+    await prisma.phaseTrade.upsert({
+      where: { phaseId_categoryId: { phaseId: phase.id, categoryId: category.id } },
+      create: { phaseId: phase.id, categoryId: category.id, sortOrder: count },
+      update: {},
+    });
+    await reply(req, res, 201);
+  }),
+);
+
+async function findTrade(req: Request) {
+  const phase = await findPhase(req);
+  if (!phase) return null;
+  const link = await prisma.phaseTrade.findUnique({
+    where: { phaseId_categoryId: { phaseId: phase.id, categoryId: req.params.categoryId } },
+  });
+  return link ? { phase, link } : null;
+}
+
+router.delete(
+  "/phases/:phaseId/trades/:categoryId",
+  ah(async (req, res) => {
+    const found = await findTrade(req);
+    if (!found) {
+      res.status(404).json({ error: "Trade not found" });
+      return;
+    }
+    await prisma.$transaction([
+      prisma.transaction.deleteMany({ where: { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" } }),
+      prisma.phaseTrade.delete({ where: { id: found.link.id } }),
+    ]);
+    await reply(req, res);
+  }),
+);
+
+// Sets the labor or material figure for a trade in a phase. Zero removes it.
+router.put(
+  "/phases/:phaseId/trades/:categoryId/amount",
+  ah(async (req, res) => {
+    const found = await findTrade(req);
+    const { kind, amountCents } = req.body as { kind?: string; amountCents?: number };
+    if (!found || (kind !== "LABOR" && kind !== "MATERIAL") || !wholeCents(amountCents)) {
+      res.status(400).json({ error: "A trade, Labor or Material, and an amount are required" });
+      return;
+    }
+    const where = { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" as const, costKind: kind };
+    await prisma.$transaction(async (tx) => {
+      await tx.transaction.deleteMany({ where });
+      if (amountCents > 0) {
+        await tx.transaction.create({
+          data: {
+            ...where,
+            projectId: req.project!.id,
+            type: "DEBIT",
+            amountCents,
+            phase: found.phase.name,
+            description: kind === "LABOR" ? "Labor" : "Material",
+          },
+        });
+      }
+    });
+    await reply(req, res);
+  }),
+);
+
+// Anything that isn't plain labor or material: a permit fee, a dumpster.
+router.post(
+  "/phases/:phaseId/trades/:categoryId/items",
+  ah(async (req, res) => {
+    const found = await findTrade(req);
+    const description = cleanName(req.body?.description);
+    const amountCents = req.body?.amountCents;
+    if (!found || !description || !wholeCents(amountCents)) {
+      res.status(400).json({ error: "A description and amount are required" });
+      return;
+    }
+    await prisma.transaction.create({
+      data: {
+        projectId: req.project!.id,
+        phaseId: found.phase.id,
+        phase: found.phase.name,
+        categoryId: req.params.categoryId,
+        type: "DEBIT",
+        mode: "ESTIMATE",
+        costKind: "OTHER",
+        description,
+        amountCents,
+      },
+    });
+    await reply(req, res, 201);
+  }),
+);
+
+router.put(
+  "/items/:itemId",
+  ah(async (req, res) => {
+    const description = cleanName(req.body?.description);
+    const amountCents = req.body?.amountCents;
+    if (!description || !wholeCents(amountCents)) {
+      res.status(400).json({ error: "A description and amount are required" });
+      return;
+    }
+    await prisma.transaction.updateMany({
+      where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE", costKind: "OTHER" },
+      data: { description, amountCents },
+    });
+    await reply(req, res);
+  }),
+);
+
+router.delete(
+  "/items/:itemId",
+  ah(async (req, res) => {
+    await prisma.transaction.deleteMany({ where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE" } });
+    await reply(req, res);
+  }),
+);
+
+// --- Payment schedule ------------------------------------------------------
+
+async function parseMilestone(req: Request): Promise<{ error: string } | { data: Omit<Prisma.PaymentMilestoneUncheckedCreateInput, "projectId" | "sortOrder"> }> {
+  const { label, timing, phaseId, amountCents } = req.body as {
+    label?: string;
+    timing?: string;
+    phaseId?: string | null;
+    amountCents?: number | null;
+  };
+  const cleanLabel = cleanName(label);
+  if (!cleanLabel) return { error: "Give the payment a name" };
+  if (timing !== "SIGNING" && timing !== "BEFORE_PHASE" && timing !== "END") return { error: "Choose when the payment is due" };
+  if (timing === "BEFORE_PHASE") {
+    const phase = phaseId ? await prisma.projectPhase.findFirst({ where: { id: phaseId, projectId: req.project!.id } }) : null;
+    if (!phase) return { error: "Choose which phase it comes before" };
+  }
+  if (amountCents !== null && amountCents !== undefined && !wholeCents(amountCents)) return { error: "Amount must be a positive number" };
+  return {
+    data: { label: cleanLabel, timing, phaseId: timing === "BEFORE_PHASE" ? phaseId : null, amountCents: amountCents ?? null },
+  };
+}
+
+router.post(
+  "/milestones",
+  ah(async (req, res) => {
+    const parsed = await parseMilestone(req);
+    if ("error" in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const sortOrder = await prisma.paymentMilestone.count({ where: { projectId: req.project!.id } });
+    await prisma.paymentMilestone.create({ data: { ...parsed.data, projectId: req.project!.id, sortOrder } });
+    await reply(req, res, 201);
+  }),
+);
+
+router.put(
+  "/milestones/:milestoneId",
+  ah(async (req, res) => {
+    const parsed = await parseMilestone(req);
+    if ("error" in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    await prisma.paymentMilestone.updateMany({ where: { id: req.params.milestoneId, projectId: req.project!.id }, data: parsed.data });
+    await reply(req, res);
+  }),
+);
+
+router.delete(
+  "/milestones/:milestoneId",
+  ah(async (req, res) => {
+    await prisma.paymentMilestone.deleteMany({ where: { id: req.params.milestoneId, projectId: req.project!.id } });
+    await reply(req, res);
+  }),
+);
+
+// --- The client's copy -----------------------------------------------------
+
+// Trade names and one total. No line prices, labor/material split, profit or
+// contingency are passed to the PDF builder at all, so none can leak into it.
+router.get(
+  "/client-pdf",
+  ah(async (req, res) => {
+    const project = req.project!;
+    const plan = await loadPlan(project.id);
+    const owner = await prisma.user.findUnique({ where: { id: project.userId } });
+    const extra = Array.isArray(project.extraContacts) ? (project.extraContacts as { name?: string }[]) : [];
+
+    const bytes = await buildClientEstimatePdf({
+      projectName: project.name,
+      jobNumber: project.jobNumber,
+      contractorName: owner?.name ?? "Unknown",
+      clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
+      address: project.address,
+      summary: project.description,
+      generatedAt: new Date().toISOString().slice(0, 10),
+      phases: plan.phases.filter((p) => p.trades.length > 0).map((p) => ({ name: p.name, trades: p.trades.map((t) => t.name) })),
+      totalCents: plan.totals.priceCents,
+    });
+
+    const safeName = project.name.replace(/[^a-z0-9-_ ]/gi, "");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}-estimate-for-client.pdf"`);
+    res.send(Buffer.from(bytes));
+  }),
+);
+
+export default router;

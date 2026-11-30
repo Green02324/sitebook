@@ -13,6 +13,9 @@ export interface ProjectFormPayload {
   startDate: string | null;
   targetCompletionDate: string | null;
   contractAmountCents: number | null;
+  // Only sent for jobs set up through the walkthrough.
+  jobNumber?: string | null;
+  extraContacts?: { name: string; phone: string; email: string }[];
 }
 
 interface ProjectFormProps {
@@ -34,6 +37,9 @@ export function ProjectForm({ initial, submitLabel, onCancel, onSubmit }: Projec
   const [targetCompletionDate, setTargetCompletionDate] = useState(initial?.targetCompletionDate?.slice(0, 10) ?? "");
   const [contractAmount, setContractAmount] = useState(initial?.contractAmountCents != null ? centsToInputValue(initial.contractAmountCents) : "");
   const [saving, setSaving] = useState(false);
+  const phased = Boolean(initial?.isPhased);
+  const [jobNumber, setJobNumber] = useState(initial?.jobNumber ?? "");
+  const [others, setOthers] = useState(initial?.extraContacts ?? []);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSubmit(e: FormEvent) {
@@ -61,6 +67,7 @@ export function ProjectForm({ initial, submitLabel, onCancel, onSubmit }: Projec
         startDate: startDate || null,
         targetCompletionDate: targetCompletionDate || null,
         contractAmountCents,
+        ...(phased ? { jobNumber: jobNumber || null, extraContacts: others } : {}),
       });
     } catch (err) {
       setError((err as Error).message);
@@ -79,6 +86,12 @@ export function ProjectForm({ initial, submitLabel, onCancel, onSubmit }: Projec
           Name
           <input required value={name} onChange={(e) => setName(e.target.value)} className={inputClass} />
         </label>
+        {phased && (
+          <label className={labelClass}>
+            Job Number
+            <input value={jobNumber} onChange={(e) => setJobNumber(e.target.value)} className={inputClass} />
+          </label>
+        )}
         <label className={labelClass}>
           Description
           <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className={inputClass} />
@@ -108,6 +121,30 @@ export function ProjectForm({ initial, submitLabel, onCancel, onSubmit }: Projec
             Client Email
             <input type="email" value={clientEmail} onChange={(e) => setClientEmail(e.target.value)} className={inputClass} />
           </label>
+          {phased && (
+            <div className="flex flex-col gap-2 sm:col-span-2">
+              {others.map((c, i) => {
+                const set = (patch: Partial<typeof c>) => setOthers((list) => list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+                return (
+                  <div key={i} className="flex flex-col gap-1 rounded-md border border-slate-200 p-2">
+                    <input value={c.name} onChange={(e) => set({ name: e.target.value })} className={inputClass} placeholder="Name" aria-label="Additional client name" />
+                    <input type="tel" value={c.phone} onChange={(e) => set({ phone: e.target.value })} className={inputClass} placeholder="Phone" aria-label="Additional client phone" />
+                    <input type="email" value={c.email} onChange={(e) => set({ email: e.target.value })} className={inputClass} placeholder="Email" aria-label="Additional client email" />
+                    <button type="button" onClick={() => setOthers((list) => list.filter((_, j) => j !== i))} className="self-start text-xs text-rose-600">
+                      Remove client
+                    </button>
+                  </div>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => setOthers((list) => [...list, { name: "", phone: "", email: "" }])}
+                className="self-start text-sm font-medium text-indigo-600"
+              >
+                + Add another client
+              </button>
+            </div>
+          )}
           <label className={`${labelClass} sm:col-span-2`}>
             Project Address
             <input value={address} onChange={(e) => setAddress(e.target.value)} className={inputClass} />
@@ -120,10 +157,12 @@ export function ProjectForm({ initial, submitLabel, onCancel, onSubmit }: Projec
             Target Completion
             <input type="date" value={targetCompletionDate} onChange={(e) => setTargetCompletionDate(e.target.value)} className={inputClass} />
           </label>
-          <label className={`${labelClass} sm:col-span-2`}>
-            Contract / Bid Amount
-            <input type="number" step="0.01" min="0" value={contractAmount} onChange={(e) => setContractAmount(e.target.value)} placeholder="0.00" className={inputClass} />
-          </label>
+          {!phased && (
+            <label className={`${labelClass} sm:col-span-2`}>
+              Contract / Bid Amount
+              <input type="number" step="0.01" min="0" value={contractAmount} onChange={(e) => setContractAmount(e.target.value)} placeholder="0.00" className={inputClass} />
+            </label>
+          )}
         </div>
       </div>
 

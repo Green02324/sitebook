@@ -52,6 +52,7 @@ model User {
   // Null means no rate: hours are still tracked, just without a dollar value.
   consultingRateCents Int?
   consultingEngagements ConsultingEngagement[]
+  projectTypes          ProjectType[]
 }
 
 // Refresh-token rotation: each row is one issued refresh token. On every
@@ -88,6 +89,20 @@ model Project {
   updatedAt            DateTime      @updatedAt
   categories           Category[]
   transactions         Transaction[]
+  // True for jobs set up through the walkthrough, which are estimated by
+  // phase and trade. Older jobs keep the flat line-item estimate.
+  isPhased             Boolean            @default(false)
+  jobNumber            String?
+  // Which templates the job was built from (more than one when combined).
+  typeNames            String[]           @default([])
+  // Profit and contingency added on top of the estimate lines, in basis
+  // points (1000 = 10%).
+  profitBps            Int                @default(0)
+  contingencyBps       Int                @default(0)
+  // Additional clients beyond clientName/Phone/Email: [{name, phone, email}].
+  extraContacts        Json?
+  phases               ProjectPhase[]
+  milestones           PaymentMilestone[]
 
   @@index([userId, createdAt])
 }
@@ -99,6 +114,7 @@ model Category {
   name         String
   createdAt    DateTime      @default(now())
   transactions Transaction[]
+  phaseTrades  PhaseTrade[]
 
   @@unique([projectId, name])
 }
@@ -121,6 +137,11 @@ model Transaction {
   // Stored on the row rather than as its own table so a phase can be typed
   // once and offered thereafter, with no separate list to maintain.
   phase       String?
+  // Set on phased jobs. `phase` above carries the same name for printouts.
+  phaseId     String?
+  phaseRef    ProjectPhase?   @relation(fields: [phaseId], references: [id], onDelete: SetNull)
+  // "LABOR", "MATERIAL" or "OTHER" on a phased estimate.
+  costKind    String?
   // Manual position within a project's estimate, so line items can be put in
   // construction order. Null until a row has been moved; those sort last and
   // fall back to creation order, so existing data needs no backfill.
@@ -130,6 +151,7 @@ model Transaction {
 
   @@index([projectId, mode])
   @@index([categoryId])
+  @@index([phaseId])
 }
 
 // Business-wide expenses not tied to any project (advertising, vehicle,
@@ -263,4 +285,63 @@ model ConsultingPayment {
 
   @@index([engagementId, date])
   @@index([expenseId])
+}
+
+// ---------------------------------------------------------------------------
+// Phased jobs: phases, the trades listed in each, and when payments are due.
+// Categories double as trades, so one trade ("Plumbing") can sit in several
+// phases and still add up as one thing in the comparison view.
+
+model ProjectPhase {
+  id           String             @id @default(cuid())
+  projectId    String
+  project      Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  name         String
+  sortOrder    Int
+  trades       PhaseTrade[]
+  transactions Transaction[]
+  milestones   PaymentMilestone[]
+
+  @@index([projectId])
+}
+
+model PhaseTrade {
+  id         String       @id @default(cuid())
+  phaseId    String
+  phase      ProjectPhase @relation(fields: [phaseId], references: [id], onDelete: Cascade)
+  categoryId String
+  category   Category     @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  sortOrder  Int
+
+  @@unique([phaseId, categoryId])
+  @@index([categoryId])
+}
+
+// A payment the client will be asked for. A null amount means "use the
+// suggested figure", which tracks the estimate as it changes.
+model PaymentMilestone {
+  id          String        @id @default(cuid())
+  projectId   String
+  project     Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  label       String
+  // "SIGNING", "BEFORE_PHASE" or "END"
+  timing      String
+  phaseId     String?
+  phase       ProjectPhase? @relation(fields: [phaseId], references: [id], onDelete: SetNull)
+  amountCents Int?
+  sortOrder   Int
+
+  @@index([projectId])
+}
+
+// A reusable project template: [{ name: phase, trades: [names] }].
+model ProjectType {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name      String
+  structure Json
+  createdAt DateTime @default(now())
+
+  @@unique([userId, name])
 }

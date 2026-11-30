@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { applyTheme, getTheme, setTheme, type Theme } from "../lib/theme";
+import { useState } from "react";
+import { getTheme, setTheme, type Theme } from "../lib/theme";
 
 const OPTIONS: { value: Theme; label: string }[] = [
   { value: "system", label: "Auto" },
@@ -9,15 +9,6 @@ const OPTIONS: { value: Theme; label: string }[] = [
 
 export function ThemeToggle() {
   const [theme, setThemeState] = useState<Theme>(getTheme);
-
-  // In Auto, follow the phone as it flips between light and dark (e.g. at sunset).
-  useEffect(() => {
-    if (theme !== "system") return;
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = () => applyTheme("system");
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, [theme]);
 
   function choose(value: Theme) {
     setTheme(value);

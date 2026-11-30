@@ -39,6 +39,11 @@ export interface Project {
   startDate: string | null;
   targetCompletionDate: string | null;
   contractAmountCents: number | null;
+  // Set up through the walkthrough: estimated by phase and trade.
+  isPhased: boolean;
+  jobNumber: string | null;
+  typeNames: string[];
+  extraContacts: { name: string; phone: string; email: string }[] | null;
   createdAt: string;
   updatedAt: string;
   _count?: { transactions: number };
@@ -280,4 +285,52 @@ export interface ConsultingEngagementDetail extends ConsultingEngagementHeadline
   defaultRateCents: number | null;
   summary: ConsultingSummary;
   payments: ConsultingPayment[];
+}
+
+export interface TemplatePhase {
+  name: string;
+  trades: string[];
+}
+
+export interface TemplatesResponse {
+  types: { id: string; name: string; phases: TemplatePhase[] }[];
+  standardPhases: TemplatePhase[];
+  trades: string[];
+}
+
+export interface PlanTrade {
+  categoryId: string;
+  name: string;
+  laborCents: number;
+  materialCents: number;
+  items: { id: string; description: string | null; amountCents: number }[];
+  totalCents: number;
+}
+
+export interface PlanPhase {
+  id: string;
+  name: string;
+  trades: PlanTrade[];
+  linesCents: number;
+  profitCents: number;
+  contingencyCents: number;
+  priceCents: number;
+}
+
+export interface PlanMilestone {
+  id: string;
+  label: string;
+  timing: "SIGNING" | "BEFORE_PHASE" | "END";
+  phaseId: string | null;
+  amountCents: number | null;
+  suggestedCents: number;
+}
+
+export interface ProjectPlan {
+  profitBps: number;
+  contingencyBps: number;
+  typeNames: string[];
+  phases: PlanPhase[];
+  totals: { linesCents: number; profitCents: number; contingencyCents: number; priceCents: number };
+  milestones: PlanMilestone[];
 }

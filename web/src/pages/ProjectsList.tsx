@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { useView, withViewParams } from "../context/ViewContext";
 import { Modal } from "../components/Modal";
@@ -18,7 +18,7 @@ export function ProjectsList() {
   const view = useView();
   const [projects, setProjects] = useState<Project[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
+  const navigate = useNavigate();
   const [editingProject, setEditingProject] = useState<Project | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("name");
   const [savingStatusId, setSavingStatusId] = useState<string | null>(null);
@@ -35,12 +35,6 @@ export function ProjectsList() {
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(load, [view.targetUserId, view.readOnly]);
-
-  async function handleCreate(payload: ProjectFormPayload) {
-    await api.post("/projects", payload);
-    setShowCreate(false);
-    load();
-  }
 
   async function handleEdit(payload: ProjectFormPayload) {
     if (!editingProject) return;
@@ -91,7 +85,7 @@ export function ProjectsList() {
             ))}
           </select>
           {!view.readOnly && (
-            <button onClick={() => setShowCreate(true)} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
+            <button onClick={() => navigate("/projects/new")} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
               New Project
             </button>
           )}
@@ -156,12 +150,6 @@ export function ProjectsList() {
             </div>
           )}
         </div>
-      )}
-
-      {showCreate && (
-        <Modal title="New Project" onClose={() => setShowCreate(false)} wide>
-          <ProjectForm submitLabel="Create" onCancel={() => setShowCreate(false)} onSubmit={handleCreate} />
-        </Modal>
       )}
 
       {editingProject && (
