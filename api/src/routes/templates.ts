@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { requireAuth } from "../lib/auth";
-import { DEFAULT_TYPES, STANDARD_PHASES, type TemplatePhase } from "../lib/templateDefaults";
+import { DEFAULT_TYPES, STANDARD_PHASES, TEMPLATE_VERSION, upgradePhases, type TemplatePhase } from "../lib/templateDefaults";
 
 // Templates belong to the signed-in user and only matter when creating or
 // editing their own jobs, so there is deliberately no admin drill-in here.
@@ -36,9 +36,17 @@ function structureOf(value: Prisma.JsonValue): TemplatePhase[] {
 async function ensureDefaults(userId: string) {
   if ((await prisma.projectType.count({ where: { userId } })) > 0) return;
   await prisma.projectType.createMany({
-    data: DEFAULT_TYPES.map((t) => ({ userId, name: t.name, structure: t.phases as unknown as Prisma.InputJsonValue })),
+    data: DEFAULT_TYPES.map((t) => ({ userId, name: t.name, structure: t.phases as unknown as Prisma.InputJsonValue, version: TEMPLATE_VERSION })),
     skipDuplicates: true,
   });
+}
+
+async function upgradeOld(userId: string) {
+  const old = await prisma.projectType.findMany({ where: { userId, version: { lt: TEMPLATE_VERSION } } });
+  for (const type of old) {
+    const structure = upgradePhases(type.name, structureOf(type.structure)) as unknown as Prisma.InputJsonValue;
+    await prisma.projectType.update({ where: { id: type.id }, data: { structure, version: TEMPLATE_VERSION } });
+  }
 }
 
 router.get(
@@ -46,6 +54,7 @@ router.get(
   ah(async (req, res) => {
     const userId = req.user!.id;
     await ensureDefaults(userId);
+    await upgradeOld(userId);
     const [types, used] = await Promise.all([
       prisma.projectType.findMany({ where: { userId }, orderBy: { name: "asc" } }),
       prisma.category.findMany({ where: { project: { userId }, phaseTrades: { some: {} } }, distinct: ["name"], select: { name: true } }),
@@ -79,8 +88,8 @@ router.post(
     const structure = phases as unknown as Prisma.InputJsonValue;
     const type = await prisma.projectType.upsert({
       where: { userId_name: { userId: req.user!.id, name } },
-      create: { userId: req.user!.id, name, structure },
-      update: { structure },
+      create: { userId: req.user!.id, name, structure, version: TEMPLATE_VERSION },
+      update: { structure, version: TEMPLATE_VERSION },
     });
     res.status(201).json({ id: type.id, name: type.name, phases });
   }),

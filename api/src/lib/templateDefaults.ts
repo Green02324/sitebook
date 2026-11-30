@@ -8,17 +8,55 @@ export interface TemplatePhase {
 }
 
 export const STANDARD_PHASES: TemplatePhase[] = [
-  { name: "Planning & Engineering", trades: ["Plans", "Plot Plan", "Structural Plans", "Permitting", "HERS"] },
-  { name: "Site Work", trades: ["Excavation", "Foundation", "Damp Proofing", "Backfill", "Septic", "Drainage"] },
-  { name: "Frame", trades: ["Framing", "Windows", "Doors", "Siding", "Roofing", "Decking"] },
+  {
+    name: "Planning & Engineering",
+    trades: ["Plans", "Plot Plan", "Structural Plans", "Permitting", "Zoning", "HERS", "As-Builts", "Title 5"],
+  },
+  {
+    name: "Site Work",
+    trades: [
+      "Demolition",
+      "Dumpsters",
+      "Portable Toilet",
+      "Temp Protection",
+      "Excavation",
+      "Foundation",
+      "Damp Proofing",
+      "Crawl Space",
+      "Piers & Footings",
+      "Concrete Slabs & Pads",
+      "Backfill",
+      "Septic",
+      "Drainage",
+    ],
+  },
+  { name: "Frame", trades: ["Framing", "Windows", "Doors", "Siding", "Exterior Trim", "Roofing", "Gutters", "Decking", "Stairs & Landings", "Railings", "Porch"] },
   { name: "Roughs", trades: ["Plumbing", "Electrical", "Heating & Cooling", "Security", "Audio"] },
   { name: "Mids", trades: ["Insulation", "Wallboard", "Plaster", "Primer"] },
   {
     name: "Finish",
-    trades: ["Trim", "Interior Paint", "Tile", "Flooring", "Carpet", "Cabinets", "Countertops", "Plumbing", "Electrical", "Heating & Cooling"],
+    trades: [
+      "Trim",
+      "Interior Doors",
+      "Hardware",
+      "Interior Paint",
+      "Tile",
+      "Shower",
+      "Flooring",
+      "Carpet",
+      "Cabinets",
+      "Vanity",
+      "Countertops",
+      "Bath Accessories",
+      "Plumbing",
+      "Electrical",
+      "Light Fixtures",
+      "Heating & Cooling",
+      "Existing House Tie-In",
+    ],
   },
-  { name: "End of Build", trades: ["Cleaning", "Punch List"] },
-  { name: "Exterior", trades: ["Landscaping", "Driveway", "Exterior Paint", "Fencing"] },
+  { name: "End of Build", trades: ["Cleaning", "Misc. Labor", "Punch List"] },
+  { name: "Exterior", trades: ["Finish Grading", "Landscaping", "Walkways & Pavers", "Driveway", "Exterior Paint", "Fencing"] },
 ];
 
 const PHASE_ORDER = STANDARD_PHASES.map((p) => p.name);
@@ -35,10 +73,11 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
     name: "Kitchen Remodel",
     phases: pick({
       "Planning & Engineering": ["Plans", "Permitting"],
+      "Site Work": ["Demolition", "Dumpsters", "Temp Protection"],
       Frame: ["Framing", "Windows", "Doors"],
       Roughs: ["Plumbing", "Electrical", "Heating & Cooling"],
       Mids: ["Insulation", "Wallboard", "Plaster", "Primer"],
-      Finish: ["Trim", "Interior Paint", "Tile", "Flooring", "Cabinets", "Countertops", "Plumbing", "Electrical", "Appliances"],
+      Finish: ["Trim", "Hardware", "Interior Paint", "Tile", "Flooring", "Cabinets", "Countertops", "Plumbing", "Electrical", "Light Fixtures", "Appliances"],
       "End of Build": ["Cleaning", "Punch List"],
     }),
   },
@@ -46,10 +85,11 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
     name: "Bathroom Remodel",
     phases: pick({
       "Planning & Engineering": ["Plans", "Permitting"],
-      Frame: ["Demolition", "Framing", "Windows"],
+      "Site Work": ["Demolition", "Dumpsters", "Temp Protection"],
+      Frame: ["Framing", "Windows"],
       Roughs: ["Plumbing", "Electrical", "Heating & Cooling"],
       Mids: ["Insulation", "Wallboard", "Plaster", "Primer"],
-      Finish: ["Trim", "Interior Paint", "Tile", "Cabinets", "Countertops", "Plumbing", "Electrical", "Shower Glass"],
+      Finish: ["Trim", "Hardware", "Interior Paint", "Tile", "Shower", "Vanity", "Countertops", "Bath Accessories", "Plumbing", "Electrical", "Light Fixtures", "Shower Glass"],
       "End of Build": ["Cleaning", "Punch List"],
     }),
   },
@@ -57,7 +97,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
     name: "Siding",
     phases: pick({
       "Planning & Engineering": ["Permitting"],
-      Frame: ["Demolition", "Siding", "Exterior Trim"],
+      Frame: ["Demolition", "Siding", "Exterior Trim", "Gutters"],
       "End of Build": ["Cleaning", "Punch List"],
       Exterior: ["Exterior Paint", "Landscaping"],
     }),
@@ -80,6 +120,41 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
     }),
   },
 ];
+
+// Saved templates are the user's own, so new starter trades reach them through
+// a one-time, add-only upgrade: it adds just the trades introduced in that
+// version, to phases the template already has (or the phase is added), and
+// never runs again for a template once applied.
+export const TEMPLATE_VERSION = 2;
+
+const FULL_BUILD_V2: Record<string, string[]> = {
+  "Planning & Engineering": ["Zoning", "As-Builts", "Title 5"],
+  "Site Work": ["Demolition", "Dumpsters", "Portable Toilet", "Temp Protection", "Crawl Space", "Piers & Footings", "Concrete Slabs & Pads"],
+  Frame: ["Exterior Trim", "Gutters", "Stairs & Landings", "Railings", "Porch"],
+  Finish: ["Interior Doors", "Hardware", "Shower", "Vanity", "Bath Accessories", "Light Fixtures", "Existing House Tie-In"],
+  "End of Build": ["Misc. Labor"],
+  Exterior: ["Finish Grading", "Walkways & Pavers"],
+};
+
+const ADDED_V2: Record<string, Record<string, string[]>> = {
+  Addition: FULL_BUILD_V2,
+  "Detached ADU": FULL_BUILD_V2,
+  "Kitchen Remodel": { "Site Work": ["Demolition", "Dumpsters", "Temp Protection"], Finish: ["Hardware", "Light Fixtures"] },
+  "Bathroom Remodel": { "Site Work": ["Dumpsters", "Temp Protection"], Finish: ["Hardware", "Shower", "Vanity", "Bath Accessories", "Light Fixtures"] },
+  Siding: { Frame: ["Gutters"] },
+};
+
+export function upgradePhases(typeName: string, phases: TemplatePhase[]): TemplatePhase[] {
+  const added = ADDED_V2[typeName];
+  if (!added) return phases;
+  // A trade already somewhere in the template (Demolition under Frame, say) is
+  // left where the user has it rather than listed twice.
+  const present = new Set(phases.flatMap((p) => p.trades));
+  const extra = Object.entries(added)
+    .map(([name, trades]) => ({ name, trades: trades.filter((t) => !present.has(t)) }))
+    .filter((p) => p.trades.length > 0);
+  return mergePhases([phases, extra]);
+}
 
 // Merge several templates (a kitchen and a bathroom on one job) into one list,
 // keeping construction order and listing each trade once per phase.
