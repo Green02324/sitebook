@@ -398,7 +398,11 @@ router.get(
       address: project.address,
       summary: project.description,
       generatedAt: new Date().toISOString().slice(0, 10),
-      phases: plan.phases.filter((p) => p.trades.length > 0).map((p) => ({ name: p.name, trades: p.trades.map((t) => t.name) })),
+      // Only trades that carry a price: the starter lists are long, and an
+      // unpriced "Septic" on the client's copy would read as included.
+      phases: plan.phases
+        .map((p) => ({ name: p.name, trades: p.trades.filter((t) => t.totalCents > 0).map((t) => t.name) }))
+        .filter((p) => p.trades.length > 0),
       totalCents: plan.totals.priceCents,
     });
 
