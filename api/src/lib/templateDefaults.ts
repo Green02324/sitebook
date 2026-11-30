@@ -9,7 +9,7 @@ export interface TemplatePhase {
 
 export const STANDARD_PHASES: TemplatePhase[] = [
   {
-    name: "Planning & Engineering",
+    name: "Soft Costs",
     trades: ["Plans", "Plot Plan", "Structural Plans", "Permitting", "Zoning", "HERS", "As-Builts", "Title 5"],
   },
   {
@@ -72,7 +72,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
   {
     name: "Kitchen Remodel",
     phases: pick({
-      "Planning & Engineering": ["Plans", "Permitting"],
+      "Soft Costs": ["Plans", "Permitting"],
       "Site Work": ["Demolition", "Dumpsters", "Temp Protection"],
       Frame: ["Framing", "Windows", "Doors"],
       Roughs: ["Plumbing", "Electrical", "Heating & Cooling"],
@@ -84,7 +84,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
   {
     name: "Bathroom Remodel",
     phases: pick({
-      "Planning & Engineering": ["Plans", "Permitting"],
+      "Soft Costs": ["Plans", "Permitting"],
       "Site Work": ["Demolition", "Dumpsters", "Temp Protection"],
       Frame: ["Framing", "Windows"],
       Roughs: ["Plumbing", "Electrical", "Heating & Cooling"],
@@ -96,7 +96,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
   {
     name: "Siding",
     phases: pick({
-      "Planning & Engineering": ["Permitting"],
+      "Soft Costs": ["Permitting"],
       Frame: ["Demolition", "Siding", "Exterior Trim", "Gutters"],
       "End of Build": ["Cleaning", "Punch List"],
       Exterior: ["Exterior Paint", "Landscaping"],
@@ -105,7 +105,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
   {
     name: "Roofing",
     phases: pick({
-      "Planning & Engineering": ["Permitting"],
+      "Soft Costs": ["Permitting"],
       Frame: ["Demolition", "Roofing", "Gutters"],
       "End of Build": ["Cleaning", "Punch List"],
     }),
@@ -113,7 +113,7 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
   {
     name: "Replacement Windows",
     phases: pick({
-      "Planning & Engineering": ["Permitting"],
+      "Soft Costs": ["Permitting"],
       Frame: ["Windows", "Exterior Trim"],
       Finish: ["Trim", "Interior Paint"],
       "End of Build": ["Cleaning", "Punch List"],
@@ -125,10 +125,16 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
 // a one-time, add-only upgrade: it adds just the trades introduced in that
 // version, to phases the template already has (or the phase is added), and
 // never runs again for a template once applied.
-export const TEMPLATE_VERSION = 2;
+export const TEMPLATE_VERSION = 3;
+
+// Version 3 renamed the first phase.
+export const OLD_SOFT_COSTS = "Planning & Engineering";
+export function renameSoftCosts(phases: TemplatePhase[]): TemplatePhase[] {
+  return phases.map((p) => (p.name === OLD_SOFT_COSTS ? { ...p, name: "Soft Costs" } : p));
+}
 
 const FULL_BUILD_V2: Record<string, string[]> = {
-  "Planning & Engineering": ["Zoning", "As-Builts", "Title 5"],
+  "Soft Costs": ["Zoning", "As-Builts", "Title 5"],
   "Site Work": ["Demolition", "Dumpsters", "Portable Toilet", "Temp Protection", "Crawl Space", "Piers & Footings", "Concrete Slabs & Pads"],
   Frame: ["Exterior Trim", "Gutters", "Stairs & Landings", "Railings", "Porch"],
   Finish: ["Interior Doors", "Hardware", "Shower", "Vanity", "Bath Accessories", "Light Fixtures", "Existing House Tie-In"],

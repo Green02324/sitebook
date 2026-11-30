@@ -8,6 +8,7 @@ import { profitPercent } from "../lib/money";
 import categoriesRouter from "./categories";
 import transactionsRouter from "./transactions";
 import planRouter, { loadPlan } from "./plan";
+import jobRouter from "./job";
 import { parsePhases } from "./templates";
 import type { Prisma, ProjectStatus } from "@prisma/client";
 
@@ -114,7 +115,8 @@ router.post(
       typeNames?: string[];
       phases?: unknown;
       extraContacts?: Contact[];
-      milestones?: { label?: string; timing?: string; phaseName?: string | null }[];
+      milestones?: { label?: string; timing?: string; phaseName?: string | null; percentBps?: number | null }[];
+      drawMode?: string;
     };
     const name = body.name?.trim();
     const phases = parsePhases(body.phases);
@@ -124,6 +126,11 @@ router.post(
     }
     if (!phases || phases.length === 0) {
       res.status(400).json({ error: "Choose at least one phase" });
+      return;
+    }
+    const byPercent = body.drawMode === "PERCENT" && (body.milestones?.length ?? 0) > 0;
+    if (byPercent && body.milestones!.reduce((s, m) => s + (Number.isInteger(m.percentBps) ? m.percentBps! : 0), 0) !== 10000) {
+      res.status(400).json({ error: "Percentages must add up to 100%" });
       return;
     }
     const userId = req.user!.id;
@@ -140,6 +147,7 @@ router.post(
             name,
             jobNumber,
             isPhased: true,
+            drawMode: byPercent ? "PERCENT" : "AMOUNT",
             typeNames: (body.typeNames ?? []).filter((t) => typeof t === "string"),
             description: body.description?.trim() || null,
             clientName: body.clientName?.trim() || null,
@@ -176,6 +184,7 @@ router.post(
               label: m.label!.trim(),
               timing: m.timing!,
               phaseId: m.timing === "BEFORE_PHASE" ? phaseId.get(m.phaseName!)! : null,
+              percentBps: byPercent ? (m.percentBps ?? 0) : null,
               sortOrder: i,
             })),
           });
@@ -444,6 +453,7 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
 }
 
 router.use("/:id/plan", planRouter);
+router.use("/:id/job", jobRouter);
 router.use("/:id/categories", categoriesRouter);
 router.use("/:id/transactions", transactionsRouter);
 

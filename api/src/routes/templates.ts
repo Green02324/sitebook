@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { requireAuth } from "../lib/auth";
-import { DEFAULT_TYPES, STANDARD_PHASES, TEMPLATE_VERSION, upgradePhases, type TemplatePhase } from "../lib/templateDefaults";
+import { DEFAULT_TYPES, STANDARD_PHASES, TEMPLATE_VERSION, renameSoftCosts, upgradePhases, type TemplatePhase } from "../lib/templateDefaults";
 
 // Templates belong to the signed-in user and only matter when creating or
 // editing their own jobs, so there is deliberately no admin drill-in here.
@@ -44,7 +44,10 @@ async function ensureDefaults(userId: string) {
 async function upgradeOld(userId: string) {
   const old = await prisma.projectType.findMany({ where: { userId, version: { lt: TEMPLATE_VERSION } } });
   for (const type of old) {
-    const structure = upgradePhases(type.name, structureOf(type.structure)) as unknown as Prisma.InputJsonValue;
+    // Rename before adding, so new soft-cost trades join the renamed phase.
+    let phases = renameSoftCosts(structureOf(type.structure));
+    if (type.version < 2) phases = upgradePhases(type.name, phases);
+    const structure = phases as unknown as Prisma.InputJsonValue;
     await prisma.projectType.update({ where: { id: type.id }, data: { structure, version: TEMPLATE_VERSION } });
   }
 }

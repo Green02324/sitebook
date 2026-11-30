@@ -12,6 +12,7 @@ import { ProjectDetail } from "./pages/ProjectDetail";
 import { EstimateTab } from "./pages/tabs/EstimateTab";
 import { ActualsTab } from "./pages/tabs/ActualsTab";
 import { ComparisonTab } from "./pages/tabs/ComparisonTab";
+import { ReportsTab } from "./pages/tabs/ReportsTab";
 import { ReportPage } from "./pages/ReportPage";
 import { Profile } from "./pages/Profile";
 import { AdminUsers } from "./pages/AdminUsers";
@@ -48,6 +49,7 @@ const projectTabRoutes = (
     <Route path="estimate" element={<EstimateTab />} />
     <Route path="actuals" element={<ActualsTab />} />
     <Route path="comparison" element={<ComparisonTab />} />
+    <Route path="reports" element={<ReportsTab />} />
   </>
 );
 

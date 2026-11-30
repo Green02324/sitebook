@@ -8,6 +8,14 @@ export function toCents(input: string): number {
   return Math.round(value * 100);
 }
 
+// "$22,000" or "22000.50" -> cents; null when it isn't a non-negative number.
+export function parseMoney(input: string): number | null {
+  const clean = input.replace(/[$,\s]/g, "");
+  if (clean === "") return null;
+  const value = Number(clean);
+  return Number.isFinite(value) && value >= 0 ? Math.round(value * 100) : null;
+}
+
 export function centsToInputValue(cents: number): string {
   return (cents / 100).toFixed(2);
 }

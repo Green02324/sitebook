@@ -6,9 +6,10 @@ import { useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { api, fetchBlob } from "../../api";
 import { useView, withViewParams } from "../../context/ViewContext";
-import { Modal } from "../../components/Modal";
 import { TradeAdder } from "../../components/TradeAdder";
-import { centsToInputValue, formatCents } from "../../lib/money";
+import { TradeSheet } from "../../components/TradeSheet";
+import { ScheduleEditor } from "../../components/ScheduleEditor";
+import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
 
@@ -16,12 +17,7 @@ const card = "rounded-lg border border-slate-200 bg-white";
 const field = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-sm";
 const smallBtn = "rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 
-function parseAmount(text: string): number | null {
-  const clean = text.replace(/[$,\s]/g, "");
-  if (clean === "") return 0;
-  const n = Number(clean);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
-}
+const parseAmount = (text: string) => (text.trim() === "" ? 0 : parseMoney(text));
 
 // 30000 reads as "30,000" until you tap into it.
 function showAmount(cents: number): string {
@@ -78,15 +74,13 @@ export function PhasedEstimate() {
   const [plan, setPlan] = useState<ProjectPlan | null>(null);
   const [library, setLibrary] = useState<string[]>([]);
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  // Which trade row and which phase have their extra controls showing.
-  const [menu, setMenu] = useState<string | null>(null);
   const [editingPhase, setEditingPhase] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<TemplateChange | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [newPhase, setNewPhase] = useState("");
-  const [itemFor, setItemFor] = useState<{ phase: PlanPhase; trade: PlanTrade; item?: PlanTrade["items"][number] } | null>(null);
-  const [milestone, setMilestone] = useState<PlanMilestone | "new" | null>(null);
+  const [sheet, setSheet] = useState<{ phase: PlanPhase; trade: PlanTrade } | null>(null);
+  const [editingSchedule, setEditingSchedule] = useState(false);
 
   useEffect(() => {
     api
@@ -149,13 +143,13 @@ export function PhasedEstimate() {
   if (!plan) return <div className="text-sm text-slate-500">{error ?? "Loading…"}</div>;
 
   const { totals } = plan;
-  const scheduled = plan.milestones.reduce((s, m) => s + (m.amountCents ?? m.suggestedCents), 0);
+  const scheduled = plan.milestones.reduce((sum, m) => sum + m.dueCents, 0);
   const gap = totals.priceCents - scheduled;
   const dueAt = (m: PlanMilestone) =>
     m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
   const payments = [...plan.milestones].sort((a, b) => dueAt(a) - dueAt(b));
 
-  const columns = "grid grid-cols-[minmax(0,1fr)_5.5rem_5.5rem_1.75rem] items-center gap-2 px-3 sm:grid-cols-[minmax(0,1fr)_9rem_9rem_2rem] sm:px-4";
+  const columns = "grid grid-cols-[minmax(0,1fr)_6rem_6rem] items-center gap-2 px-3 sm:grid-cols-[minmax(0,1fr)_9rem_9rem] sm:px-4";
 
   return (
     <div className="flex flex-col gap-3">
@@ -171,12 +165,11 @@ export function PhasedEstimate() {
       </div>
 
       <div className={`${card} p-4`}>
-        <div className="grid grid-cols-2 gap-3">
-          <PercentInput
-            bps={plan.profitBps}
-            label="Profit"
+        <div className="grid grid-cols-2 items-start gap-3">
+          <ProfitInput
+            plan={plan}
             disabled={readOnly}
-            onSave={(profitBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { profitBps }))}
+            onSave={(body) => save(() => api.put<ProjectPlan>(`${base}/settings`, body))}
           />
           <PercentInput
             bps={plan.contingencyBps}
@@ -218,90 +211,43 @@ export function PhasedEstimate() {
                     <span>Trade</span>
                     <span className="text-right">Labor</span>
                     <span className="text-right">Material</span>
-                    <span />
                   </div>
                 )}
                 {phase.trades.map((trade) => {
-                  const key = `${phase.id}:${trade.categoryId}`;
                   const amount = (kind: "LABOR" | "MATERIAL", amountCents: number) =>
                     save(() => api.put<ProjectPlan>(`${base}/phases/${phase.id}/trades/${trade.categoryId}/amount`, { kind, amountCents }));
+                  const extra = trade.items.reduce((sum, i) => sum + i.amountCents, 0);
                   return (
                     <div key={trade.categoryId} className="border-t border-slate-100 py-1.5">
                       <div className={columns}>
-                        <span className="text-sm leading-tight text-slate-800">
-                          {trade.name}
-                          {trade.items.length > 0 && <span className="block text-xs text-slate-500">{formatCents(trade.totalCents)}</span>}
-                        </span>
+                        <button disabled={readOnly} onClick={() => setSheet({ phase, trade })} className="min-w-0 py-1 text-left" aria-label={`Edit ${trade.name}`}>
+                          <span className="block text-sm leading-tight text-slate-800 underline decoration-slate-300 underline-offset-4">{trade.name}</span>
+                          {trade.items.length > 0 && (
+                            <span className="block text-xs text-slate-500">
+                              +{trade.items.length} line{trade.items.length > 1 ? "s" : ""} {formatCents(extra)}
+                            </span>
+                          )}
+                        </button>
                         {readOnly ? (
                           <>
                             <span className="text-right text-sm text-slate-700">{formatCents(trade.laborCents)}</span>
                             <span className="text-right text-sm text-slate-700">{formatCents(trade.materialCents)}</span>
-                            <span />
                           </>
                         ) : (
                           <>
                             <MoneyInput cents={trade.laborCents} label={`${trade.name} labor`} onSave={(c) => amount("LABOR", c)} />
                             <MoneyInput cents={trade.materialCents} label={`${trade.name} material`} onSave={(c) => amount("MATERIAL", c)} />
-                            <button
-                              onClick={() => setMenu(menu === key ? null : key)}
-                              className="h-8 rounded text-lg leading-none text-slate-500"
-                              aria-label={`More for ${trade.name}`}
-                              aria-expanded={menu === key}
-                            >
-                              ⋯
-                            </button>
                           </>
                         )}
                       </div>
-                      {trade.items.map((item) => (
-                        <div key={item.id} className="flex items-center justify-between gap-2 px-6 py-1 text-xs text-slate-600">
-                          <button
-                            disabled={readOnly}
-                            onClick={() => setItemFor({ phase, trade, item })}
-                            className="min-w-0 truncate py-1 text-left underline decoration-slate-300 underline-offset-2 disabled:no-underline"
-                          >
-                            ↳ {item.description}
-                          </button>
-                          <span className="flex items-center gap-3">
-                            {formatCents(item.amountCents)}
-                            {!readOnly && (
-                              <button
-                                onClick={() => save(() => api.delete<ProjectPlan>(`${base}/items/${item.id}`))}
-                                className="text-rose-600"
-                                aria-label={`Delete ${item.description}`}
-                              >
-                                ✕
-                              </button>
-                            )}
-                          </span>
-                        </div>
-                      ))}
-                      {menu === key && (
-                        <div className="flex justify-end gap-2 px-3 pt-1.5 sm:px-4">
-                          <button
-                            onClick={() => {
-                              setMenu(null);
-                              setItemFor({ phase, trade });
-                            }}
-                            className={smallBtn}
-                          >
-                            Add other item
-                          </button>
-                          <button
-                            onClick={() => {
-                              if (trade.totalCents && !confirm(`Remove ${trade.name} from ${phase.name}? Its ${formatCents(trade.totalCents)} estimate will be deleted.`)) return;
-                              setMenu(null);
-                              save(() => api.delete<ProjectPlan>(`${base}/phases/${phase.id}/trades/${trade.categoryId}`), {
-                                op: "removeTrade",
-                                phaseName: phase.name,
-                                trade: trade.name,
-                              });
-                            }}
-                            className={`${smallBtn} text-rose-600`}
-                          >
-                            Remove trade
-                          </button>
-                        </div>
+                      {trade.notes && (
+                        <button
+                          disabled={readOnly}
+                          onClick={() => setSheet({ phase, trade })}
+                          className="block w-full whitespace-pre-line px-3 pt-1 text-left text-xs text-amber-700 sm:px-4"
+                        >
+                          {trade.notes}
+                        </button>
                       )}
                     </div>
                   );
@@ -390,19 +336,14 @@ export function PhasedEstimate() {
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-slate-900">Payment schedule</h2>
         {!readOnly && (
-          <button onClick={() => setMilestone("new")} className={smallBtn}>
-            Add payment
+          <button onClick={() => setEditingSchedule(true)} className={smallBtn}>
+            Edit schedule
           </button>
         )}
       </div>
-      <div className={`${card} divide-y divide-slate-100`}>
+      <button disabled={readOnly} onClick={() => setEditingSchedule(true)} className={`${card} divide-y divide-slate-100 text-left`}>
         {payments.map((m) => (
-          <button
-            key={m.id}
-            disabled={readOnly}
-            onClick={() => setMilestone(m)}
-            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-slate-50"
-          >
+          <span key={m.id} className="flex items-center justify-between gap-3 px-4 py-3">
             <span className="min-w-0">
               <span className="block text-sm font-medium text-slate-800">{m.label}</span>
               <span className="block text-xs text-slate-500">
@@ -413,18 +354,17 @@ export function PhasedEstimate() {
                     : `Due before ${plan.phases.find((p) => p.id === m.phaseId)?.name ?? "a removed phase"}`}
               </span>
             </span>
-            <span className="flex items-center gap-3">
-              <span className="text-right">
-                <span className="block text-sm font-semibold text-slate-900">{formatCents(m.amountCents ?? m.suggestedCents)}</span>
-                <span className="block text-xs text-slate-500">{m.amountCents === null ? "suggested" : "your amount"}</span>
+            <span className="text-right">
+              <span className="block text-sm font-semibold text-slate-900">{formatCents(m.dueCents)}</span>
+              <span className="block text-xs text-slate-500">
+                {plan.drawMode === "PERCENT" ? `${(m.percentBps ?? 0) / 100}%` : m.amountCents === null ? "suggested" : "your amount"}
               </span>
-              {!readOnly && <span className="text-slate-400">›</span>}
             </span>
-          </button>
+          </span>
         ))}
-        {plan.milestones.length === 0 && <div className="px-4 py-4 text-sm text-slate-500">No payments scheduled.</div>}
-      </div>
-      {plan.milestones.length > 0 && gap !== 0 && (
+        {plan.milestones.length === 0 && <span className="block px-4 py-4 text-sm text-slate-500">No payments scheduled.</span>}
+      </button>
+      {plan.milestones.length > 0 && gap !== 0 && totals.priceCents > 0 && (
         <div className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
           Payments total {formatCents(scheduled)}, which is {formatCents(Math.abs(gap))} {gap > 0 ? "short of" : "more than"} the client price.
         </div>
@@ -462,34 +402,111 @@ export function PhasedEstimate() {
         </div>
       )}
 
-      {itemFor && (
-        <ItemModal
-          title={`Other item: ${itemFor.trade.name}`}
-          initial={itemFor.item}
-          onClose={() => setItemFor(null)}
-          onSubmit={(description, amountCents) =>
-            save(() =>
-              itemFor.item
-                ? api.put<ProjectPlan>(`${base}/items/${itemFor.item.id}`, { description, amountCents })
-                : api.post<ProjectPlan>(`${base}/phases/${itemFor.phase.id}/trades/${itemFor.trade.categoryId}/items`, { description, amountCents }),
-            )
+      {sheet && (
+        <TradeSheet
+          base={base}
+          phaseId={sheet.phase.id}
+          phaseName={sheet.phase.name}
+          trade={sheet.trade}
+          onClose={() => setSheet(null)}
+          onSaved={(next, renamed) => {
+            setPlan(next);
+            if (renamed) reloadCategories();
+          }}
+          onRemove={() =>
+            save(() => api.delete<ProjectPlan>(`${base}/phases/${sheet.phase.id}/trades/${sheet.trade.categoryId}`), {
+              op: "removeTrade",
+              phaseName: sheet.phase.name,
+              trade: sheet.trade.name,
+            })
           }
         />
       )}
 
-      {milestone && (
-        <MilestoneModal
-          milestone={milestone === "new" ? null : milestone}
+      {editingSchedule && (
+        <ScheduleEditor
+          plan={{ ...plan, milestones: payments }}
           phases={plan.phases}
-          onClose={() => setMilestone(null)}
-          onSubmit={(body) =>
-            save(() =>
-              milestone === "new" ? api.post<ProjectPlan>(`${base}/milestones`, body) : api.put<ProjectPlan>(`${base}/milestones/${milestone.id}`, body),
-            )
-          }
-          onDelete={milestone === "new" ? undefined : () => save(() => api.delete<ProjectPlan>(`${base}/milestones/${milestone.id}`))}
+          onClose={() => setEditingSchedule(false)}
+          onSave={(body) => save(() => api.put<ProjectPlan>(`${base}/schedule`, body))}
         />
       )}
+    </div>
+  );
+}
+
+// Profit as a percentage of cost or as a flat figure, whichever the user finds
+// easier to think in. The other ways of reading it are worked out underneath.
+function ProfitInput({
+  plan,
+  disabled,
+  onSave,
+}: {
+  plan: ProjectPlan;
+  disabled: boolean;
+  onSave: (body: { profitBps?: number; profitFixedCents?: number }) => void;
+}) {
+  const saved = plan.profitFixedCents !== null ? "AMOUNT" : "PERCENT";
+  const [mode, setMode] = useState<"PERCENT" | "AMOUNT">(saved);
+  const shown = mode === "PERCENT" ? String(plan.profitBps / 100) : centsToInputValue(plan.profitFixedCents ?? plan.totals.profitCents);
+  const [text, setText] = useState(shown);
+  useEffect(() => setText(shown), [shown]);
+
+  const { linesCents, priceCents, profitCents } = plan.totals;
+  const pct = (whole: number) => (whole ? `${((profitCents / whole) * 100).toFixed(1)}%` : "—");
+
+  function commit() {
+    if (mode === "PERCENT") {
+      const next = Math.round(Number(text) * 100);
+      if (!Number.isFinite(next) || next < 0) return setText(shown);
+      if (next !== plan.profitBps || saved !== "PERCENT") onSave({ profitBps: next });
+    } else {
+      const next = parseMoney(text);
+      if (next === null) return setText(shown);
+      if (next !== plan.profitFixedCents) onSave({ profitFixedCents: next });
+    }
+  }
+
+  // Switching keeps the same money: 10% of $100,000 becomes $10,000.
+  function choose(next: "PERCENT" | "AMOUNT") {
+    if (next === mode || disabled) return;
+    setMode(next);
+    if (next === "AMOUNT") onSave({ profitFixedCents: profitCents });
+    else onSave({ profitBps: linesCents ? Math.round((profitCents / linesCents) * 10000) : plan.profitBps });
+  }
+
+  return (
+    <div>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-sm font-medium text-slate-700">Profit</span>
+        <span className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label="Set profit by">
+          {(["PERCENT", "AMOUNT"] as const).map((m) => (
+            <button
+              key={m}
+              onClick={() => choose(m)}
+              aria-pressed={mode === m}
+              className={`rounded px-2.5 text-xs font-semibold ${mode === m ? "bg-indigo-600 text-white" : "text-slate-600"}`}
+            >
+              {m === "PERCENT" ? "%" : "$"}
+            </button>
+          ))}
+        </span>
+      </div>
+      <input
+        inputMode="decimal"
+        value={text}
+        disabled={disabled}
+        onChange={(e) => setText(e.target.value)}
+        onFocus={(e) => e.currentTarget.select()}
+        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
+        onBlur={commit}
+        aria-label={mode === "PERCENT" ? "Profit percent" : "Profit dollars"}
+        className={`${field} mt-1`}
+      />
+      <div className="mt-1 text-xs text-slate-500">
+        {mode === "PERCENT" ? `= ${formatCents(profitCents)}` : `= ${pct(linesCents)} on cost`}
+        <span className="block">{pct(priceCents)} of the price</span>
+      </div>
     </div>
   );
 }
@@ -517,123 +534,5 @@ function PercentInput({ bps, label, disabled, onSave }: { bps: number; label: st
         className={`${field} mt-1`}
       />
     </label>
-  );
-}
-
-function ItemModal({
-  title,
-  initial,
-  onClose,
-  onSubmit,
-}: {
-  title: string;
-  initial?: { description: string | null; amountCents: number };
-  onClose: () => void;
-  onSubmit: (description: string, amountCents: number) => void;
-}) {
-  const [description, setDescription] = useState(initial?.description ?? "");
-  const [amount, setAmount] = useState(initial ? centsToInputValue(initial.amountCents) : "");
-  return (
-    <Modal title={title} onClose={onClose}>
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const cents = parseAmount(amount);
-          if (!description.trim() || cents === null) return;
-          onSubmit(description.trim(), cents);
-          onClose();
-        }}
-      >
-        <input required autoFocus value={description} onChange={(e) => setDescription(e.target.value)} className={field} placeholder="What is it? e.g. Dumpster" />
-        <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={field} placeholder="Amount" />
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={smallBtn}>
-            Cancel
-          </button>
-          <button className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white">{initial ? "Save" : "Add"}</button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function MilestoneModal({
-  milestone,
-  phases,
-  onClose,
-  onSubmit,
-  onDelete,
-}: {
-  milestone: PlanMilestone | null;
-  phases: PlanPhase[];
-  onClose: () => void;
-  onSubmit: (body: { label: string; timing: string; phaseId: string | null; amountCents: number | null }) => void;
-  onDelete?: () => void;
-}) {
-  const [label, setLabel] = useState(milestone?.label ?? "");
-  const [when, setWhen] = useState(
-    milestone ? (milestone.timing === "BEFORE_PHASE" ? `P:${milestone.phaseId}` : milestone.timing) : "END",
-  );
-  const [amount, setAmount] = useState(milestone?.amountCents != null ? centsToInputValue(milestone.amountCents) : "");
-
-  return (
-    <Modal title={milestone ? "Edit payment" : "Add payment"} onClose={onClose}>
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const typed = amount.trim() === "" ? null : parseAmount(amount);
-          if (!label.trim() || (amount.trim() !== "" && typed === null)) return;
-          const before = when.startsWith("P:");
-          onSubmit({ label: label.trim(), timing: before ? "BEFORE_PHASE" : when, phaseId: before ? when.slice(2) : null, amountCents: typed });
-          onClose();
-        }}
-      >
-        <input required value={label} onChange={(e) => setLabel(e.target.value)} className={field} placeholder="Payment name" />
-        <select value={when} onChange={(e) => setWhen(e.target.value)} className={field}>
-          <option value="SIGNING">Due on signing</option>
-          {phases.map((p) => (
-            <option key={p.id} value={`P:${p.id}`}>
-              Due before {p.name}
-            </option>
-          ))}
-          <option value="END">Due at end of job</option>
-        </select>
-        <label className="text-sm font-medium text-slate-700">
-          Amount
-          <input
-            inputMode="decimal"
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-            className={`${field} mt-1`}
-            placeholder={milestone ? `Suggested: ${formatCents(milestone.suggestedCents)}` : "Leave blank for the suggestion"}
-          />
-          <span className="mt-1 block text-xs font-normal text-slate-500">Leave blank to use the suggested figure, which follows the estimate.</span>
-        </label>
-        <div className="flex items-center justify-between gap-2">
-          {onDelete ? (
-            <button
-              type="button"
-              onClick={() => {
-                onDelete();
-                onClose();
-              }}
-              className="text-xs font-medium text-rose-600"
-            >
-              Remove payment
-            </button>
-          ) : (
-            <span />
-          )}
-          <div className="flex gap-2">
-            <button type="button" onClick={onClose} className={smallBtn}>
-              Cancel
-            </button>
-            <button className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white">Save</button>
-          </div>
-        </div>
-      </form>
-    </Modal>
   );
 }

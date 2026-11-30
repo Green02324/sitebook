@@ -1,5 +1,6 @@
 import { prisma } from "./lib/prisma";
 import { ensureAdminUser, ensureOwnerUser, ensureBootstrapUser } from "./lib/users";
+import { OLD_SOFT_COSTS } from "./lib/templateDefaults";
 import type { ProjectStatus } from "@prisma/client";
 
 // Fixed sample account, unrelated to the real OWNER_EMAIL account — kept
@@ -271,7 +272,15 @@ async function ensureDemoContractorWithSampleData() {
   }
 }
 
+// Jobs created before the first phase was renamed. Safe to run on every boot:
+// once renamed there is nothing left to match.
+async function renameSoftCostsOnJobs() {
+  await prisma.projectPhase.updateMany({ where: { name: OLD_SOFT_COSTS }, data: { name: "Soft Costs" } });
+  await prisma.transaction.updateMany({ where: { phase: OLD_SOFT_COSTS, phaseId: { not: null } }, data: { phase: "Soft Costs" } });
+}
+
 export async function seedDefaults() {
+  await renameSoftCostsOnJobs();
   await ensureAdminUser();
   await ensureOwnerUser();
   await ensureDemoContractorWithSampleData();

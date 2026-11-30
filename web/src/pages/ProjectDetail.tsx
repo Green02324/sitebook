@@ -35,7 +35,9 @@ export function ProjectDetail() {
 
   // Which child tab is showing, read from the URL rather than tracked in
   // state so a direct link or a back/forward step stays in sync.
-  const activeTab: "estimate" | "actuals" | "comparison" = location.pathname.endsWith("/actuals")
+  const activeTab: "estimate" | "actuals" | "comparison" | "reports" = location.pathname.endsWith("/reports")
+    ? "reports"
+    : location.pathname.endsWith("/actuals")
     ? "actuals"
     : location.pathname.endsWith("/comparison")
       ? "comparison"
@@ -110,7 +112,7 @@ export function ProjectDetail() {
           <ProjectInfoLine project={project} />
         </div>
         <div className="flex flex-wrap gap-2">
-          {activeTab === "actuals" ? (
+          {activeTab === "reports" || (activeTab === "actuals" && project.isPhased) ? null : activeTab === "actuals" ? (
             <NavLink
               to={`${prefix}/projects/${projectId}/report`}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -153,7 +155,7 @@ export function ProjectDetail() {
         </div>
       </div>
 
-      <div className="flex gap-6 border-b border-slate-200">
+      <div className="flex gap-4 border-b border-slate-200 sm:gap-6">
         <NavLink to="estimate" className={tabClass}>
           Estimator
         </NavLink>
@@ -163,6 +165,11 @@ export function ProjectDetail() {
         <NavLink to="comparison" className={tabClass}>
           Comparison
         </NavLink>
+        {project.isPhased && (
+          <NavLink to="reports" className={tabClass}>
+            Reports
+          </NavLink>
+        )}
       </div>
 
       <Outlet context={outletContext} />

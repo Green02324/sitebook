@@ -803,3 +803,102 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
   b.row("Total project price", formatCents(data.totalCents), { bold: true });
   return b.save();
 }
+
+export interface JobReportData {
+  projectName: string;
+  jobNumber: string | null;
+  contractorName: string;
+  clientName: string | null;
+  address: string | null;
+  generatedAt: string;
+  job: Awaited<ReturnType<typeof import("./job").loadJob>>;
+}
+
+// The full internal record of a job. Not for the client: it shows cost,
+// profit and private estimating notes.
+export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array> {
+  const b = await PdfBuilder.create();
+  const { job } = data;
+  const t = job.totals;
+
+  b.heading(data.projectName);
+  b.text("Job report (internal)", { size: 13, color: INK });
+  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
+  b.text(`Contractor: ${data.contractorName}`);
+  if (data.clientName) b.text(`Client: ${data.clientName}`);
+  if (data.address) b.text(data.address);
+  b.text(`Prepared: ${data.generatedAt}`);
+
+  b.gap(8);
+  b.subheading("Summary");
+  b.row("Estimated cost", formatCents(t.estimateCostCents));
+  b.row("Profit", formatCents(t.profitCents));
+  b.row("Contingency", formatCents(t.contingencyCents));
+  b.row("Client price", formatCents(t.priceCents), { bold: true });
+  b.row("Payments received", formatCents(t.receivedCents));
+  b.row("Client still owes", formatCents(t.owedCents));
+  if (t.creditCents > 0) b.row("Paid beyond the price", formatCents(t.creditCents));
+  b.row("Actual costs", formatCents(t.costCents));
+  b.row("Cost over (under) estimate", formatCents(t.costCents - t.estimateCostCents));
+  b.row("Cash position (received less costs)", formatCents(t.cashCents), { bold: true });
+  b.row("Profit if no more costs (price less costs)", formatCents(t.projectedCents), { bold: true });
+
+  b.gap(8);
+  b.subheading("By phase and trade");
+  const columns = [
+    { label: "Phase / trade", width: 162 },
+    { label: "Estimate", width: 70, align: "right" as const },
+    { label: "Actual", width: 70, align: "right" as const },
+    { label: "Difference", width: 70, align: "right" as const },
+    { label: "Price", width: 70, align: "right" as const },
+    { label: "Paid", width: 70, align: "right" as const },
+  ];
+  for (const phase of job.phases) {
+    const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
+    if (used.length === 0 && !phase.costCents) continue;
+    b.gap(4);
+    b.text(phase.name, { size: 11, color: INK });
+    const line = (label: string, estimate: number, actual: number, price: number, paid: number) => [
+      label,
+      formatCents(estimate),
+      formatCents(actual),
+      formatCents(actual - estimate),
+      formatCents(price),
+      formatCents(paid),
+    ];
+    b.table(columns, [
+      ...used.map((x) => line(x.name, x.estimateCents, x.costCents, x.priceCents, x.paidCents)),
+      line("Phase total", phase.estimateCents, phase.costCents, phase.priceCents, phase.paidCents),
+    ]);
+    b.row(`${phase.name}: profit if no more costs`, formatCents(phase.projectedCents));
+  }
+  if (t.unassignedCostCents > 0) b.row("Costs not assigned to a phase", formatCents(t.unassignedCostCents), { bold: true });
+
+  b.gap(10);
+  b.subheading("Payments received");
+  if (job.payments.length === 0) b.text("None recorded.", { size: 10 });
+  for (const p of [...job.payments].reverse()) {
+    b.row(`${p.date}  ${p.note ?? "Payment"}`, formatCents(p.amountCents), { bold: true });
+    if (p.split.length > 0) b.paragraph(`Applied to ${p.split.map((s) => `${s.name} ${formatCents(s.cents)}`).join(", ")}`);
+  }
+
+  b.gap(10);
+  b.subheading("Costs paid");
+  if (job.costs.length === 0) b.text("None recorded.", { size: 10 });
+  for (const c of [...job.costs].reverse()) {
+    b.row(`${c.date}  ${c.vendor ?? c.appliedTo}`, formatCents(c.amountCents));
+    const detail = [c.vendor ? c.appliedTo : null, c.note].filter(Boolean).join(" - ");
+    if (detail) b.paragraph(detail);
+  }
+
+  const noted = job.phases.flatMap((p) => p.trades.filter((x) => x.notes).map((x) => ({ title: `${p.name} / ${x.name}`, notes: x.notes! })));
+  if (noted.length > 0) {
+    b.gap(10);
+    b.subheading("Estimating notes");
+    for (const n of noted) {
+      b.text(n.title, { size: 10, color: INK });
+      b.paragraph(n.notes);
+    }
+  }
+  return b.save();
+}

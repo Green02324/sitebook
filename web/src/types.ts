@@ -301,6 +301,7 @@ export interface TemplatesResponse {
 export interface PlanTrade {
   categoryId: string;
   name: string;
+  notes: string | null;
   laborCents: number;
   materialCents: number;
   items: { id: string; description: string | null; amountCents: number }[];
@@ -319,6 +320,8 @@ export interface PlanPhase {
 
 export interface PlanMilestone {
   id: string;
+  percentBps: number | null;
+  dueCents: number;
   label: string;
   timing: "SIGNING" | "BEFORE_PHASE" | "END";
   phaseId: string | null;
@@ -328,9 +331,80 @@ export interface PlanMilestone {
 
 export interface ProjectPlan {
   profitBps: number;
+  // Set when profit is a flat dollar figure rather than a percentage.
+  profitFixedCents: number | null;
   contingencyBps: number;
   typeNames: string[];
+  drawMode: "AMOUNT" | "PERCENT";
   phases: PlanPhase[];
   totals: { linesCents: number; profitCents: number; contingencyCents: number; priceCents: number };
   milestones: PlanMilestone[];
+}
+
+export interface JobTrade {
+  categoryId: string;
+  name: string;
+  estimateCents: number;
+  priceCents: number;
+  paidCents: number;
+  costCents: number;
+  notes: string | null;
+  items: { id: string; description: string | null; amountCents: number }[];
+}
+
+export interface JobPhase {
+  id: string;
+  name: string;
+  estimateCents: number;
+  priceCents: number;
+  paidCents: number;
+  owedCents: number;
+  costCents: number;
+  cashCents: number;
+  projectedCents: number;
+  trades: JobTrade[];
+}
+
+export interface JobCost {
+  id: string;
+  date: string;
+  amountCents: number;
+  phaseId: string | null;
+  categoryId: string | null;
+  appliedTo: string;
+  kind: string | null;
+  vendor: string | null;
+  note: string | null;
+}
+
+export interface JobPayment {
+  id: string;
+  date: string;
+  amountCents: number;
+  phaseId: string | null;
+  categoryId: string | null;
+  part: string | null;
+  note: string | null;
+  aimedAt: string | null;
+  split: { name: string; cents: number }[];
+}
+
+export interface Job {
+  totals: {
+    estimateCostCents: number;
+    profitCents: number;
+    contingencyCents: number;
+    priceCents: number;
+    receivedCents: number;
+    owedCents: number;
+    creditCents: number;
+    costCents: number;
+    cashCents: number;
+    projectedCents: number;
+    unassignedCostCents: number;
+  };
+  schedule: { id: string; label: string; dueWhen: string; dueCents: number; receivedCents: number }[];
+  phases: JobPhase[];
+  costs: JobCost[];
+  payments: JobPayment[];
 }

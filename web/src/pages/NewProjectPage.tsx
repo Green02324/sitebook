@@ -22,6 +22,7 @@ interface MilestoneDraft {
   label: string;
   timing: "SIGNING" | "BEFORE_PHASE" | "END";
   phaseName: string;
+  percent?: string;
 }
 
 const STEPS = ["Project type", "Phases & trades", "Customer", "Payments"];
@@ -91,6 +92,7 @@ export function NewProjectPage() {
   const [targetDate, setTargetDate] = useState("");
 
   const [milestones, setMilestones] = useState<MilestoneDraft[]>([]);
+  const [byPercent, setByPercent] = useState(false);
 
   useEffect(() => {
     api.get<TemplatesResponse>("/templates").then(setTemplates).catch((e) => setError((e as Error).message));
@@ -99,6 +101,8 @@ export function NewProjectPage() {
 
   const typeNames = [...selected, ...(newType.trim() ? [newType.trim()] : [])];
   const chosen = phases.filter((p) => p.on);
+  const percentTotal = milestones.reduce((s, m) => s + Math.round((Number(m.percent) || 0) * 100), 0);
+  const percentOk = !byPercent || milestones.length === 0 || percentTotal === 10000;
   // Saving back to a template is only unambiguous when there's exactly one.
   const templateTarget = typeNames.length === 1 ? typeNames[0] : null;
   const isNewType = Boolean(newType.trim()) && typeNames.length === 1;
@@ -152,7 +156,13 @@ export function NewProjectPage() {
         extraContacts: others,
         startDate: startDate || null,
         targetCompletionDate: targetDate || null,
-        milestones: milestones.map((m) => ({ label: m.label, timing: m.timing, phaseName: m.phaseName || null })),
+        drawMode: byPercent ? "PERCENT" : "AMOUNT",
+        milestones: milestones.map((m) => ({
+          label: m.label,
+          timing: m.timing,
+          phaseName: m.phaseName || null,
+          percentBps: byPercent ? Math.round((Number(m.percent) || 0) * 100) : null,
+        })),
       });
       if (saveTemplate && templateTarget) {
         // The job exists either way, so a template hiccup shouldn't strand the user here.
@@ -347,11 +357,31 @@ export function NewProjectPage() {
       {step === 3 && (
         <>
           <div className="text-sm text-slate-600">When should each payment be requested? Amounts are suggested from your estimate, and you can change them there.</div>
+          <label className="flex items-center gap-3 text-sm text-slate-700">
+            <input type="checkbox" className="h-5 w-5 shrink-0" checked={byPercent} onChange={(e) => setByPercent(e.target.checked)} />
+            Set payments as percentages of the price
+          </label>
           {milestones.map((m, i) => {
             const set = (patch: Partial<MilestoneDraft>) => setMilestones((list) => list.map((x, j) => (j === i ? { ...x, ...patch } : x)));
             return (
               <div key={i} className={`${card} flex flex-col gap-2`}>
-                <input value={m.label} onChange={(e) => set({ label: e.target.value })} className={inputClass} aria-label="Payment name" />
+                <div className="flex gap-2">
+                  <div className="min-w-0 flex-1">
+                    <input value={m.label} onChange={(e) => set({ label: e.target.value })} className={inputClass} aria-label="Payment name" />
+                  </div>
+                  {byPercent && (
+                    <div className="w-24 shrink-0">
+                      <input
+                        inputMode="decimal"
+                        value={m.percent ?? ""}
+                        onChange={(e) => set({ percent: e.target.value })}
+                        className={`${inputClass} text-right`}
+                        placeholder="%"
+                        aria-label="Percent"
+                      />
+                    </div>
+                  )}
+                </div>
                 <select
                   value={m.timing === "BEFORE_PHASE" ? `P:${m.phaseName}` : m.timing}
                   onChange={(e) => {
@@ -382,6 +412,11 @@ export function NewProjectPage() {
           >
             + Add a payment
           </button>
+          {byPercent && (
+            <div className={`rounded-md px-3 py-2 text-sm font-medium ${percentOk ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
+              Total {percentTotal / 100}%{!percentOk && " — must add up to 100%"}
+            </div>
+          )}
           {templateTarget && (edited || isNewType) && (
             <label className={`${card} flex items-start gap-3 text-sm text-slate-700`}>
               <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={saveTemplate} onChange={(e) => setSaveTemplate(e.target.checked)} />
@@ -411,7 +446,7 @@ export function NewProjectPage() {
             Next
           </button>
         ) : (
-          <button onClick={create} disabled={saving} className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+          <button onClick={create} disabled={saving || !percentOk} className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
             {saving ? "Creating…" : "Create project"}
           </button>
         )}

@@ -8,7 +8,8 @@ import type { Request, Response } from "express";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
-import { priceFor, suggestPayments } from "../lib/estimate";
+import { percentAmounts, priceFor, suggestPayments } from "../lib/estimate";
+import { shareOut } from "../lib/allocate";
 import { buildClientEstimatePdf } from "../lib/pdf";
 
 const router = Router({ mergeParams: true });
@@ -45,6 +46,7 @@ export async function loadPlan(projectId: string) {
       return {
         categoryId: t.categoryId,
         name: t.category.name,
+        notes: t.notes,
         laborCents: sum("LABOR"),
         materialCents: sum("MATERIAL"),
         items,
@@ -55,13 +57,31 @@ export async function loadPlan(projectId: string) {
     return { id: phase.id, name: phase.name, trades, ...priceFor(linesCents, project.profitBps, project.contingencyBps) };
   });
 
+  // A flat profit figure replaces the percentage, split by each phase's cost.
+  if (project.profitFixedCents !== null) {
+    const shares = shareOut(
+      project.profitFixedCents,
+      phaseViews.map((p) => p.linesCents),
+    );
+    phaseViews.forEach((p, i) => {
+      p.profitCents = shares[i];
+      p.priceCents = p.linesCents + p.profitCents + p.contingencyCents;
+    });
+  }
+
   const total = (key: "linesCents" | "profitCents" | "contingencyCents" | "priceCents") => phaseViews.reduce((s, p) => s + p[key], 0);
   const suggested = suggestPayments(milestones, phaseViews);
+  const byPercent = percentAmounts(
+    milestones.map((m) => m.percentBps ?? 0),
+    total("priceCents"),
+  );
 
   return {
     profitBps: project.profitBps,
+    profitFixedCents: project.profitFixedCents,
     contingencyBps: project.contingencyBps,
     typeNames: project.typeNames,
+    drawMode: project.drawMode,
     phases: phaseViews,
     totals: {
       linesCents: total("linesCents"),
@@ -69,7 +89,10 @@ export async function loadPlan(projectId: string) {
       contingencyCents: total("contingencyCents"),
       priceCents: total("priceCents"),
     },
-    milestones: milestones.map((m) => ({
+    milestones: milestones.map((m, i) => ({
+      percentBps: m.percentBps,
+      // What this payment comes to, however the schedule is written.
+      dueCents: project.drawMode === "PERCENT" ? byPercent[i] : (m.amountCents ?? suggested.get(m.id) ?? 0),
       id: m.id,
       label: m.label,
       timing: m.timing,
@@ -109,6 +132,16 @@ router.put(
         return;
       }
       data[key as "profitBps" | "contingencyBps"] = value;
+    }
+    const { profitFixedCents } = req.body as { profitFixedCents?: number | null };
+    // Choosing one way of stating profit switches off the other.
+    if (profitBps !== undefined) data.profitFixedCents = null;
+    else if (profitFixedCents !== undefined) {
+      if (profitFixedCents !== null && !wholeCents(profitFixedCents)) {
+        res.status(400).json({ error: "Profit must be a positive amount" });
+        return;
+      }
+      data.profitFixedCents = profitFixedCents;
     }
     await prisma.project.update({ where: { id: req.project!.id }, data });
     await reply(req, res);
@@ -321,59 +354,108 @@ router.delete(
   }),
 );
 
-// --- Payment schedule ------------------------------------------------------
+// --- A trade's name and notes ----------------------------------------------
 
-async function parseMilestone(req: Request): Promise<{ error: string } | { data: Omit<Prisma.PaymentMilestoneUncheckedCreateInput, "projectId" | "sortOrder"> }> {
-  const { label, timing, phaseId, amountCents } = req.body as {
-    label?: string;
-    timing?: string;
-    phaseId?: string | null;
-    amountCents?: number | null;
-  };
-  const cleanLabel = cleanName(label);
-  if (!cleanLabel) return { error: "Give the payment a name" };
-  if (timing !== "SIGNING" && timing !== "BEFORE_PHASE" && timing !== "END") return { error: "Choose when the payment is due" };
-  if (timing === "BEFORE_PHASE") {
-    const phase = phaseId ? await prisma.projectPhase.findFirst({ where: { id: phaseId, projectId: req.project!.id } }) : null;
-    if (!phase) return { error: "Choose which phase it comes before" };
-  }
-  if (amountCents !== null && amountCents !== undefined && !wholeCents(amountCents)) return { error: "Amount must be a positive number" };
-  return {
-    data: { label: cleanLabel, timing, phaseId: timing === "BEFORE_PHASE" ? phaseId : null, amountCents: amountCents ?? null },
-  };
-}
-
-router.post(
-  "/milestones",
-  ah(async (req, res) => {
-    const parsed = await parseMilestone(req);
-    if ("error" in parsed) {
-      res.status(400).json({ error: parsed.error });
-      return;
-    }
-    const sortOrder = await prisma.paymentMilestone.count({ where: { projectId: req.project!.id } });
-    await prisma.paymentMilestone.create({ data: { ...parsed.data, projectId: req.project!.id, sortOrder } });
-    await reply(req, res, 201);
-  }),
-);
-
+// Renaming applies to this phase only, so "Plumbing" under Roughs can change
+// without touching "Plumbing" under Finish.
 router.put(
-  "/milestones/:milestoneId",
+  "/phases/:phaseId/trades/:categoryId",
   ah(async (req, res) => {
-    const parsed = await parseMilestone(req);
-    if ("error" in parsed) {
-      res.status(400).json({ error: parsed.error });
+    const found = await findTrade(req);
+    if (!found) {
+      res.status(404).json({ error: "Trade not found" });
       return;
     }
-    await prisma.paymentMilestone.updateMany({ where: { id: req.params.milestoneId, projectId: req.project!.id }, data: parsed.data });
+    const projectId = req.project!.id;
+    const oldId = req.params.categoryId;
+    const { notes } = req.body as { notes?: unknown };
+    const name = req.body?.name === undefined ? null : cleanName(req.body.name);
+
+    if (notes !== undefined) {
+      const value = typeof notes === "string" && notes.trim() ? notes.slice(0, 4000) : null;
+      await prisma.phaseTrade.update({ where: { id: found.link.id }, data: { notes: value } });
+    }
+
+    const current = await prisma.category.findUniqueOrThrow({ where: { id: oldId } });
+    if (name && name !== current.name) {
+      const elsewhere = await prisma.phaseTrade.count({ where: { categoryId: oldId, phaseId: { not: found.phase.id } } });
+      const target = await prisma.category.findUnique({ where: { projectId_name: { projectId, name } } });
+      if (target && (await prisma.phaseTrade.count({ where: { phaseId: found.phase.id, categoryId: target.id } }))) {
+        res.status(409).json({ error: `${name} is already in this phase` });
+        return;
+      }
+      if (!target && elsewhere === 0) {
+        await prisma.category.update({ where: { id: oldId }, data: { name } });
+      } else {
+        const next = target ?? (await prisma.category.create({ data: { projectId, name } }));
+        await prisma.$transaction([
+          prisma.phaseTrade.update({ where: { id: found.link.id }, data: { categoryId: next.id } }),
+          // This phase's figures, costs and payments move with the new name.
+          prisma.transaction.updateMany({ where: { phaseId: found.phase.id, categoryId: oldId }, data: { categoryId: next.id } }),
+        ]);
+      }
+    }
     await reply(req, res);
   }),
 );
 
-router.delete(
-  "/milestones/:milestoneId",
+// --- Payment schedule ------------------------------------------------------
+
+// Saved as a whole, which is what lets percentages be checked against 100%.
+router.put(
+  "/schedule",
   ah(async (req, res) => {
-    await prisma.paymentMilestone.deleteMany({ where: { id: req.params.milestoneId, projectId: req.project!.id } });
+    const { mode, milestones } = req.body as {
+      mode?: string;
+      milestones?: { label?: string; timing?: string; phaseId?: string | null; amountCents?: number | null; percentBps?: number | null }[];
+    };
+    if ((mode !== "AMOUNT" && mode !== "PERCENT") || !Array.isArray(milestones) || milestones.length > 40) {
+      res.status(400).json({ error: "Invalid payment schedule" });
+      return;
+    }
+    const projectId = req.project!.id;
+    const phaseIds = new Set((await prisma.projectPhase.findMany({ where: { projectId } })).map((p) => p.id));
+
+    const rows = [];
+    for (const [index, m] of milestones.entries()) {
+      const label = cleanName(m.label);
+      if (!label) {
+        res.status(400).json({ error: "Every payment needs a name" });
+        return;
+      }
+      if (m.timing !== "SIGNING" && m.timing !== "END" && !(m.timing === "BEFORE_PHASE" && phaseIds.has(m.phaseId ?? ""))) {
+        res.status(400).json({ error: `Choose when "${label}" is due` });
+        return;
+      }
+      const percentOk = Number.isInteger(m.percentBps) && m.percentBps! >= 0 && m.percentBps! <= 10000;
+      if (mode === "PERCENT" && !percentOk) {
+        res.status(400).json({ error: `Give "${label}" a percentage` });
+        return;
+      }
+      if (mode === "AMOUNT" && m.amountCents != null && !wholeCents(m.amountCents)) {
+        res.status(400).json({ error: "Amounts must be positive numbers" });
+        return;
+      }
+      rows.push({
+        projectId,
+        label,
+        timing: m.timing,
+        phaseId: m.timing === "BEFORE_PHASE" ? m.phaseId! : null,
+        amountCents: mode === "AMOUNT" ? (m.amountCents ?? null) : null,
+        percentBps: mode === "PERCENT" ? m.percentBps! : null,
+        sortOrder: index,
+      });
+    }
+    if (mode === "PERCENT" && rows.length > 0 && rows.reduce((s, r) => s + r.percentBps!, 0) !== 10000) {
+      res.status(400).json({ error: "Percentages must add up to 100%" });
+      return;
+    }
+
+    await prisma.$transaction([
+      prisma.paymentMilestone.deleteMany({ where: { projectId } }),
+      prisma.paymentMilestone.createMany({ data: rows }),
+      prisma.project.update({ where: { id: projectId }, data: { drawMode: mode } }),
+    ]);
     await reply(req, res);
   }),
 );

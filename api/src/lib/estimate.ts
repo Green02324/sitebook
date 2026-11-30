@@ -61,3 +61,13 @@ export function suggestPayments(milestones: MilestoneInput[], phases: { id: stri
   });
   return result;
 }
+
+// Dollar figures for a schedule written in percentages. When the shares total
+// 100% the last payment takes the rounding, so the draws add up to the price.
+export function percentAmounts(percents: number[], priceCents: number): number[] {
+  const amounts = percents.map((bps) => bpsOf(priceCents, bps));
+  if (percents.length > 0 && percents.reduce((s, x) => s + x, 0) === 10000) {
+    amounts[amounts.length - 1] = priceCents - amounts.slice(0, -1).reduce((s, x) => s + x, 0);
+  }
+  return amounts;
+}
