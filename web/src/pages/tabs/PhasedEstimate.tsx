@@ -7,6 +7,7 @@ import { useOutletContext } from "react-router-dom";
 import { api, fetchBlob } from "../../api";
 import { useView, withViewParams } from "../../context/ViewContext";
 import { TradeAdder } from "../../components/TradeAdder";
+import { QuoteBox } from "../../components/QuoteBox";
 import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
 import { LineSheet, type LineValues } from "../../components/LineSheet";
@@ -65,8 +66,8 @@ function MoneyInput({ cents, label, onSave }: { cents: number; label: string; on
   );
 }
 
-// Title, the "Quote In" tick, then the amount.
-const ROW = "grid grid-cols-[minmax(0,1fr)_2.75rem_6.5rem] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_5rem_9rem]";
+// Title, the "Quote In" tick, the amount, then the "i" at the far right.
+const ROW = "grid grid-cols-[minmax(0,1fr)_2.75rem_6rem_2rem] items-center gap-1.5 sm:grid-cols-[minmax(0,1fr)_5rem_9rem_2.5rem] sm:gap-2";
 
 const KIND_LABELS = { LABOR: "Labor", MATERIAL: "Material", OTHER: "Other" };
 
@@ -278,6 +279,7 @@ export function PhasedEstimate() {
                     <span>Line item</span>
                     <span className="text-center leading-tight">Quote In</span>
                     <span className="text-right">Amount</span>
+                    <span />
                   </div>
                 )}
                 {phase.trades.map((trade, tradeIndex) => {
@@ -290,21 +292,14 @@ export function PhasedEstimate() {
 
                   const info = (what: string, open: () => void) =>
                     !readOnly && (
-                      <button type="button" onClick={open} aria-label={`Details for ${what}`} className="-my-1 shrink-0 p-1.5">
+                      <button type="button" onClick={open} aria-label={`Details for ${what}`} className="-my-1 shrink-0 justify-self-end p-1.5">
                         <span className="flex h-5 w-5 items-center justify-center rounded-full border border-indigo-400 text-xs font-bold italic text-indigo-600">
                           i
                         </span>
                       </button>
                     );
                   const quote = (line: PlanLine) => (
-                    <input
-                      type="checkbox"
-                      className="h-5 w-5 justify-self-center accent-emerald-600"
-                      checked={line.quoted}
-                      disabled={readOnly}
-                      onChange={(e) => update(line, { quoted: e.target.checked })}
-                      aria-label={`Quote In for ${line.title}`}
-                    />
+                    <QuoteBox checked={line.quoted} disabled={readOnly} label={`Quote In for ${line.title}`} onChange={(quoted) => update(line, { quoted })} />
                   );
                   const amount = (line: PlanLine) =>
                     readOnly || line.hasSubs ? (
@@ -324,7 +319,7 @@ export function PhasedEstimate() {
                         className={`border-t border-l-2 border-slate-100 border-l-slate-200 py-1.5 pl-2 pr-3 sm:pr-4 ${level >= 3 ? "ml-14" : level === 2 ? "ml-10" : "ml-6"}`}
                       >
                         <div className={ROW}>
-                          <div className="flex min-w-0 items-center gap-1">
+                          <div className="min-w-0">
                             <span className="min-w-0">
                               <span className="block text-sm text-slate-800">
                                 <span className="mr-1 font-semibold text-slate-500">{numbers.get(line.id)}</span>
@@ -334,25 +329,25 @@ export function PhasedEstimate() {
                                 {line.changeOrderId ? `Client pays ${formatCents(line.fixedPriceCents ?? 0)}` : KIND_LABELS[line.kind]}
                               </span>
                             </span>
-                            {info(line.title, () => (line.changeOrderId ? setChangeOrder(changeFor(line) ?? null) : setLineFor({ phase, trade, line })))}
                           </div>
                           {line.changeOrderId ? <span /> : quote(line)}
                           {line.changeOrderId ? <span className="text-right text-sm text-slate-700">{formatCents(line.totalCents)}</span> : amount(line)}
+                          {info(line.title, () => (line.changeOrderId ? setChangeOrder(changeFor(line) ?? null) : setLineFor({ phase, trade, line })))}
                         </div>
                         {note(line.notes)}
                       </div>
                     );
                   };
                   const heading = (
-                    <div className="flex min-w-0 items-center gap-1">
+                    <div className="min-w-0">
                       <span className="min-w-0 text-sm font-semibold text-slate-900">
                         <span className="mr-2 font-semibold text-slate-500">{tradeIndex + 1}</span>
                         {trade.name}
                         {trade.sqft ? <span className="ml-2 text-xs font-normal text-slate-500">{trade.sqft.toLocaleString()} sq ft</span> : null}
                       </span>
-                      {info(trade.name, () => setSheet({ phase, trade }))}
                     </div>
                   );
+                  const headingInfo = info(trade.name, () => setSheet({ phase, trade }));
 
                   if (compact) {
                     return (
@@ -380,6 +375,7 @@ export function PhasedEstimate() {
                                 }
                               />
                             )}
+                            {headingInfo}
                           </div>
                           {note(trade.notes)}
                           {note(own?.notes ?? null)}
@@ -392,9 +388,11 @@ export function PhasedEstimate() {
                   return (
                     <div key={trade.categoryId} className="border-b border-slate-200">
                       <div className="bg-slate-50 px-3 py-2 sm:px-4">
-                        <div className="flex items-center justify-between gap-3">
+                        <div className={ROW}>
                           {heading}
-                          <span className="text-sm font-semibold text-slate-700">{trade.totalCents ? formatCents(trade.totalCents) : ""}</span>
+                          <span />
+                          <span className="text-right text-sm font-semibold text-slate-700">{trade.totalCents ? formatCents(trade.totalCents) : ""}</span>
+                          {headingInfo}
                         </div>
                         {note(trade.notes)}
                       </div>

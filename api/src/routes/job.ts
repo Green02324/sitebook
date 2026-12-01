@@ -93,7 +93,8 @@ for (const kind of ["costs", "payments"] as const) {
       const chosen = body.kind === "LABOR" || body.kind === "MATERIAL" || body.kind === "OTHER" ? body.kind : null;
       return {
         ...entry,
-        costKind: line ? line.costKind : chosen,
+        // A labor or material line decides; any other line takes what was picked.
+        costKind: !line ? chosen : line.costKind === "LABOR" || line.costKind === "MATERIAL" ? line.costKind : (chosen ?? line.costKind),
         vendor: text(body.vendor, 120),
         notes: text(body.note),
         // What was bought, when it isn't a line on the estimate.

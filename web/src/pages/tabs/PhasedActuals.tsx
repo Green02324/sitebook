@@ -166,10 +166,7 @@ export function PhasedActuals() {
           readOnly={readOnly}
           onClose={closeCard}
           onEditBill={(bill) => setCost({ entry: job.costs.find((c) => c.id === bill.id) })}
-          onQuickBill={async (lineId, amountCents, vendor) =>
-            setJob(await api.post<Job>(`${base}/costs`, { lineId, amountCents, vendor, date: todayLocal() }))
-          }
-          onOtherBill={() => setCost({ preset: { phaseId: phase.id, categoryId: trade.categoryId } })}
+          onAddBill={async (body) => setJob(await api.post<Job>(`${base}/costs`, { phaseId: phase.id, categoryId: trade.categoryId, ...body }))}
           onPay={(lineId) => setPayment({ preset: { phaseId: phase.id, categoryId: trade.categoryId, lineId } })}
           onAddSub={(parent) => setAddingUnder({ phaseId: phase.id, categoryId: trade.categoryId, parent })}
           onNote={(notes) =>
@@ -579,26 +576,62 @@ function BillRow({ bill, tag, readOnly, onEdit }: { bill: JobBill; tag?: string;
   );
 }
 
-// An empty box that is ready again as soon as a bill is saved.
-function NextBill({ title, vendorHint, onSave }: { title: string; vendorHint: string; onSave: (amountCents: number, vendor: string) => Promise<void> }) {
+// What a bill typed into a card can be for.
+interface BillTarget {
+  // A line's id, or OTHER_BILL for something not on the estimate.
+  value: string;
+  label: string;
+  kind?: string;
+  vendorHint: string;
+}
+const OTHER_BILL = "__other__";
+const KINDS = [
+  ["MATERIAL", "Material"],
+  ["LABOR", "Labor"],
+  ["OTHER", "Other"],
+] as const;
+
+// An actual bill, for lumber, a sub's labor or anything else. It clears after
+// saving, ready for the next one.
+function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: string; onSave: (body: object) => Promise<void> }) {
+  const [chosen, setChosen] = useState(start);
   const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(todayLocal());
   const [vendor, setVendor] = useState("");
+  const [what, setWhat] = useState("");
+  const [picked, setPicked] = useState("MATERIAL");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const target = targets.find((t) => t.value === chosen) ?? (targets.length === 1 ? targets[0] : undefined);
+  // A labor or material line already says which it is.
+  const set = target?.kind === "LABOR" || target?.kind === "MATERIAL" ? target.kind : null;
+  const input = "mt-1 w-full min-w-0 rounded-md border border-slate-300 bg-white px-3 py-2 text-base font-normal sm:text-sm";
+  const title = "min-w-0 text-xs font-medium text-slate-600";
+
   return (
     <form
-      className="mt-2 flex flex-wrap items-center gap-2"
+      className="flex flex-col gap-2 rounded-md border border-slate-300 p-3"
       onSubmit={async (e) => {
         e.preventDefault();
-        const cents = parseMoney(amount);
-        if (!cents) return setError("Enter the bill amount.");
+        const amountCents = parseMoney(amount);
+        if (!target) return setError("Choose what the bill is for.");
+        if (!amountCents) return setError("Enter the bill amount.");
         setError(null);
         setSaving(true);
+        const other = target.value === OTHER_BILL;
         try {
-          await onSave(cents, vendor.trim() || vendorHint);
+          await onSave({
+            amountCents,
+            date,
+            // The same supplier usually sends the next bill too.
+            vendor: vendor.trim() || target.vendorHint,
+            kind: set ?? picked,
+            ...(other ? { item: what.trim() } : { lineId: target.value, note: what.trim() }),
+          });
           setAmount("");
           setVendor("");
+          setWhat("");
         } catch (err) {
           setError((err as Error).message);
         } finally {
@@ -606,29 +639,57 @@ function NextBill({ title, vendorHint, onSave }: { title: string; vendorHint: st
         }
       }}
     >
-      <div className="w-24 shrink-0">
-        <input
-          inputMode="decimal"
-          value={amount}
-          onChange={(e) => setAmount(e.target.value)}
-          className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-right text-base sm:text-sm"
-          placeholder="Bill $"
-          aria-label={`Bill amount for ${title}`}
-        />
+      <div className={label}>Add a bill</div>
+      {targets.length > 1 && (
+        <label className={title}>
+          What it's for
+          <select value={chosen} onChange={(e) => setChosen(e.target.value)} className={input}>
+            <option value="">Choose a line</option>
+            {targets.map((t) => (
+              <option key={t.value} value={t.value}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      <div className="grid grid-cols-2 gap-2">
+        <label className={title}>
+          Amount
+          <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={input} placeholder="0" />
+        </label>
+        <label className={title}>
+          Date
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={input} required />
+        </label>
       </div>
-      <div className="min-w-0 flex-1">
-        <input
-          value={vendor}
-          onChange={(e) => setVendor(e.target.value)}
-          className="w-full rounded-md border border-slate-300 bg-white px-2 py-2 text-base sm:text-sm"
-          placeholder={vendorHint || "Paid to"}
-          aria-label={`Paid to for ${title}`}
-        />
-      </div>
-      <button disabled={saving || !amount} className="shrink-0 rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">
-        {saving ? "…" : "Add"}
+      <label className={title}>
+        Paid to
+        <input value={vendor} onChange={(e) => setVendor(e.target.value)} className={input} placeholder={target?.vendorHint || "Supplier or sub"} />
+      </label>
+      <label className={title}>
+        What it was (optional)
+        <input value={what} onChange={(e) => setWhat(e.target.value)} className={input} placeholder="e.g. 2x10s, or 3 days labor" />
+      </label>
+      {!set && (
+        <div className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label="Type of cost">
+          {KINDS.map(([value, name]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setPicked(value)}
+              aria-pressed={picked === value}
+              className={`flex-1 rounded py-1.5 text-xs font-semibold ${picked === value ? "bg-indigo-600 text-white" : "text-slate-600"}`}
+            >
+              {name}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <div className="text-xs text-rose-600">{error}</div>}
+      <button disabled={saving} className="rounded-md bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+        {saving ? "Saving…" : set ? `Add ${set.toLowerCase()} bill` : "Add bill"}
       </button>
-      {error && <span className="w-full text-xs text-rose-600">{error}</span>}
     </form>
   );
 }
@@ -644,8 +705,7 @@ function ItemCard({
   readOnly,
   onClose,
   onEditBill,
-  onQuickBill,
-  onOtherBill,
+  onAddBill,
   onPay,
   onAddSub,
   onNote,
@@ -659,8 +719,7 @@ function ItemCard({
   readOnly: boolean;
   onClose: () => void;
   onEditBill: (bill: JobBill) => void;
-  onQuickBill: (lineId: string, amountCents: number, vendor: string) => Promise<void>;
-  onOtherBill: () => void;
+  onAddBill: (body: object) => Promise<void>;
   onPay: (lineId?: string) => void;
   onAddSub: (parent?: JobLine) => void;
   onNote: (notes: string) => void;
@@ -700,6 +759,18 @@ function ItemCard({
         ...trade.otherBills.map((bill) => ({ bill, tag: undefined as string | undefined })),
       ];
 
+  // Bills go on lines with nothing under them: this one, those below it, or
+  // (from the category's card) any of them or something not on the estimate.
+  const asTarget = (l: JobLine): BillTarget => ({
+    value: l.id,
+    label: `${numbers.get(l.id) ?? number} ${l.title}`,
+    kind: l.kind,
+    vendorHint: l.bills[l.bills.length - 1]?.vendor ?? "",
+  });
+  const leaves = trade.lines.filter((l) => !l.hasSubs && (!line || l.id === line.id || underAny(trade.lines, l, [line.id])));
+  const targets = [...leaves.map(asTarget), ...(line ? [] : [{ value: OTHER_BILL, label: "Something not on the estimate", vendorHint: "" }])];
+  const start = targets.length === 1 ? targets[0].value : !line && own && !own.hasSubs ? own.id : "";
+
   const changeOrders = trade.lines.some((l) => l.fixedPriceCents !== null);
   // Costs logged under something never estimated have no estimate to add to.
   const onEstimate = trade.lines.length > 0;
@@ -734,31 +805,14 @@ function ItemCard({
             <BillRow key={bill.id} bill={bill} tag={tag} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
           ))}
           {bills.length === 0 && <div className="py-1 text-xs text-slate-500">No bills yet.</div>}
-          {target?.hasSubs ? (
-            <div className="py-1 text-xs text-slate-500">New bills go on its sub-lines.</div>
-          ) : target ? (
-            !readOnly && (
-              // The same supplier usually sends the next bill too.
-              <NextBill
-                title={target.title}
-                vendorHint={target.bills[target.bills.length - 1]?.vendor ?? ""}
-                onSave={(amountCents, vendor) => onQuickBill(target.id, amountCents, vendor)}
-              />
-            )
-          ) : (
-            onEstimate && <div className="py-1 text-xs text-slate-500">To add a bill for a line, tap that line.</div>
-          )}
-          {!line && !readOnly && (
-            <button onClick={onOtherBill} className="py-1 text-xs font-medium text-indigo-600">
-              + Bill not on the estimate
-            </button>
-          )}
         </div>
 
+        {!readOnly && <BillForm targets={targets} start={start} onSave={onAddBill} />}
+
         {!readOnly && (
-          <div className="grid grid-cols-2 gap-2">
-            <button onClick={() => onPay(target?.id)} className={`${action} text-emerald-700 ${canAddSub ? "" : "col-span-2"}`}>
-              Record payment
+          <div className="flex flex-col gap-2">
+            <button onClick={() => onPay(target?.id)} className={`${action} text-emerald-700`}>
+              Record client payment
             </button>
             {canAddSub && (
               <button onClick={() => onAddSub(target)} className={`${action} text-indigo-600`}>
