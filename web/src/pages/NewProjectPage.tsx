@@ -142,7 +142,7 @@ export function NewProjectPage() {
       if (!outline || plannedFor !== `${name}|${typeName}|${summary}`) plan();
     }
     if (step === 2) {
-      if (chosen.length === 0) return setError("Keep at least one trade.");
+      if (chosen.length === 0) return setError("Keep at least one category.");
       // Re-suggest if a phase a payment was waiting on has been unticked.
       const names = chosen.map((p) => p.name);
       if (milestones.length === 0 || milestones.some((m) => m.timing === "BEFORE_PHASE" && !names.includes(m.phaseName))) {

@@ -310,6 +310,8 @@ export interface PlanLine {
   quoted: boolean;
   // Set on a sub-line. A line with sub-lines shows their total.
   parentId: string | null;
+  // 0 for a line, 1 for a sub-line, 2 for a sub-sub-line.
+  depth: number;
   hasSubs: boolean;
   totalCents: number;
 }
@@ -367,6 +369,7 @@ export interface JobBill {
   date: string;
   amountCents: number;
   vendor: string | null;
+  item: string | null;
   note: string | null;
 }
 
@@ -418,6 +421,7 @@ export interface JobCost {
   kind: string | null;
   lineId: string | null;
   vendor: string | null;
+  item: string | null;
   note: string | null;
 }
 

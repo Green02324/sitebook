@@ -145,7 +145,7 @@ export function ProjectDetail() {
               onClick={() => setShowSettings(true)}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
-              {project.isPhased ? "Trades" : "Categories"}
+              Categories
             </button>
           )}
           {!view.readOnly && (
@@ -318,7 +318,7 @@ function CategorySettingsModal({
   // Phased jobs: a new trade has to be put in one or more phases.
   const [phases, setPhases] = useState<ProjectPlan["phases"]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
-  const noun = project.isPhased ? "trade" : "category";
+  const noun = "category";
 
   function loadPhases() {
     if (project.isPhased) api.get<ProjectPlan>(`/projects/${project.id}/plan`).then((p) => setPhases(p.phases)).catch(() => {});
@@ -369,7 +369,7 @@ function CategorySettingsModal({
   }
 
   return (
-    <Modal title={project.isPhased ? "Trades" : "Manage Categories"} onClose={onClose}>
+    <Modal title="Categories" onClose={onClose}>
       <div className="flex flex-col gap-2">
         <form
           className="flex flex-col gap-2 rounded-md border border-slate-200 p-3"

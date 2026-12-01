@@ -52,18 +52,16 @@ export async function loadPlan(projectId: string) {
           quoted: l.quoted,
           parentId: l.parentLineId as string | null,
         }));
-      // Each main line, followed by its sub-lines, with the line's full total.
+      // Each line followed by everything under it (sub-lines, then their
+      // sub-sub-lines), with the full total of its branch.
       const ids = new Set(flat.map((l) => l.id));
-      const mine = flat
-        .filter((l) => !l.parentId || !ids.has(l.parentId))
-        .flatMap((top) => {
-          const subs = flat.filter((l) => l.parentId === top.id);
-          const totalCents = subs.reduce((sum, l) => sum + l.amountCents, top.amountCents);
-          return [
-            { ...top, parentId: null as string | null, hasSubs: subs.length > 0, totalCents },
-            ...subs.map((l) => ({ ...l, hasSubs: false, totalCents: l.amountCents })),
-          ];
-        });
+      type Arranged = (typeof flat)[number] & { depth: number; hasSubs: boolean; totalCents: number };
+      const branch = (line: (typeof flat)[number], depth: number): Arranged[] => {
+        const below = depth < 2 ? flat.filter((l) => l.parentId === line.id).flatMap((child) => branch(child, depth + 1)) : [];
+        const totalCents = below.reduce((sum, l) => sum + l.amountCents, line.amountCents);
+        return [{ ...line, parentId: depth === 0 ? null : line.parentId, depth, hasSubs: below.length > 0, totalCents }, ...below];
+      };
+      const mine = flat.filter((l) => !l.parentId || !ids.has(l.parentId)).flatMap((top) => branch(top, 0));
       return {
         categoryId: t.categoryId,
         name: t.category.name,
@@ -262,7 +260,7 @@ router.post(
     const phase = await findPhase(req);
     const name = cleanName(req.body?.name);
     if (!phase || !name) {
-      res.status(400).json({ error: "A phase and trade name are required" });
+      res.status(400).json({ error: "A phase and category name are required" });
       return;
     }
     const projectId = req.project!.id;
@@ -311,7 +309,7 @@ router.delete(
   ah(async (req, res) => {
     const found = await findTrade(req);
     if (!found) {
-      res.status(404).json({ error: "Trade not found" });
+      res.status(404).json({ error: "Category not found" });
       return;
     }
     await prisma.$transaction([
@@ -358,8 +356,9 @@ router.post(
           where: { id: parentId, projectId: req.project!.id, phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" },
         })
       : null;
-    // One level only: a sub-line can't have its own sub-lines.
-    if (parentId && (!parent || parent.parentLineId)) {
+    // Line, sub-line, sub-sub-line and no further.
+    const above = parent?.parentLineId ? await prisma.transaction.findFirst({ where: { id: parent.parentLineId, projectId: req.project!.id } }) : null;
+    if (parentId && (!parent || above?.parentLineId)) {
       res.status(400).json({ error: "That line can't take sub-lines" });
       return;
     }
@@ -404,8 +403,12 @@ router.put(
 router.delete(
   "/items/:itemId",
   ah(async (req, res) => {
+    // The line and everything under it.
+    const projectId = req.project!.id;
+    const children = await prisma.transaction.findMany({ where: { projectId, mode: "ESTIMATE", parentLineId: req.params.itemId }, select: { id: true } });
+    const family = [req.params.itemId, ...children.map((c) => c.id)];
     await prisma.transaction.deleteMany({
-      where: { projectId: req.project!.id, mode: "ESTIMATE", OR: [{ id: req.params.itemId }, { parentLineId: req.params.itemId }] },
+      where: { projectId, mode: "ESTIMATE", OR: [{ id: { in: family } }, { parentLineId: { in: family } }] },
     });
     await reply(req, res);
   }),
@@ -420,7 +423,7 @@ router.put(
   ah(async (req, res) => {
     const found = await findTrade(req);
     if (!found) {
-      res.status(404).json({ error: "Trade not found" });
+      res.status(404).json({ error: "Category not found" });
       return;
     }
     const projectId = req.project!.id;

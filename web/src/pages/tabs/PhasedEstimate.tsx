@@ -11,6 +11,7 @@ import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
 import { LineSheet, type LineValues } from "../../components/LineSheet";
 import { phaseLabel } from "../../lib/phase";
+import { ownLine } from "../../lib/lines";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { PlanLine, PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
@@ -257,13 +258,20 @@ export function PhasedEstimate() {
                   </div>
                 )}
                 {phase.trades.map((trade) => {
-                  const mains = trade.lines.filter((l) => !l.parentId);
-                  // One thing to price: the trade row is that line, with no
-                  // second row underneath repeating it.
-                  const solo = mains.length <= 1;
-                  const only = solo ? mains[0] : undefined;
+                  const own = ownLine(trade);
+                  // With only its own line (or none), the trade row carries the
+                  // figures and anything under it reads as a sub-line.
+                  const compact = Boolean(own) || trade.lines.length === 0;
                   const update = (line: PlanLine, body: Partial<LineValues>) => save(() => api.put<ProjectPlan>(`${base}/items/${line.id}`, body));
 
+                  const info = (what: string, open: () => void) =>
+                    !readOnly && (
+                      <button type="button" onClick={open} aria-label={`Details for ${what}`} className="-my-1 shrink-0 p-1.5">
+                        <span className="flex h-5 w-5 items-center justify-center rounded-full border border-indigo-400 text-xs font-bold italic text-indigo-600">
+                          i
+                        </span>
+                      </button>
+                    );
                   const quote = (line: PlanLine) => (
                     <input
                       type="checkbox"
@@ -280,71 +288,51 @@ export function PhasedEstimate() {
                     ) : (
                       <MoneyInput cents={line.amountCents} label={`${trade.name} ${line.title}`} onSave={(amountCents) => update(line, { amountCents })} />
                     );
-                  const notes = (line: PlanLine) =>
-                    line.notes && (
-                      <button
-                        disabled={readOnly}
-                        onClick={() => setLineFor({ phase, trade, line })}
-                        className="mt-1 block w-full whitespace-pre-line text-left text-xs text-amber-700"
+                  const note = (text: string | null) => text && <div className="mt-1 whitespace-pre-line text-xs text-amber-700">{text}</div>;
+                  const row = (line: PlanLine) => {
+                    // Under the trade's own line, depth 1 is already a sub-line.
+                    const indent = own ? line.depth - 1 : line.depth;
+                    return (
+                      <div
+                        key={line.id}
+                        className={`border-t border-slate-100 py-1.5 pr-3 sm:pr-4 ${indent > 0 || own ? "border-l-2 border-l-slate-200 pl-2" : "pl-3 sm:pl-4"} ${
+                          own ? (indent > 0 ? "ml-8" : "ml-4") : indent > 0 ? "ml-4" : ""
+                        }`}
                       >
-                        {line.notes}
-                      </button>
-                    );
-                  const addSub = (line: PlanLine) =>
-                    !readOnly && (
-                      <button onClick={() => setLineFor({ phase, trade, parent: line })} className="text-xs font-medium text-indigo-600">
-                        + Sub-line
-                      </button>
-                    );
-                  const row = (line: PlanLine) => (
-                    <div
-                      key={line.id}
-                      className={`border-t border-slate-100 py-1.5 pr-3 sm:pr-4 ${line.parentId ? "ml-4 border-l-2 border-l-slate-200 pl-2" : "pl-3 sm:pl-4"}`}
-                    >
-                      <div className={ROW}>
-                        <div className="min-w-0">
-                          <button disabled={readOnly} onClick={() => setLineFor({ phase, trade, line })} className="block text-left text-sm text-slate-800">
-                            {line.title}
-                          </button>
-                          <div className="flex items-center gap-2 text-xs text-slate-500">
-                            {KIND_LABELS[line.kind]}
-                            {!line.parentId && addSub(line)}
+                        <div className={ROW}>
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span className="min-w-0">
+                              <span className="block text-sm text-slate-800">{line.title}</span>
+                              <span className="block text-xs text-slate-500">{KIND_LABELS[line.kind]}</span>
+                            </span>
+                            {info(line.title, () => setLineFor({ phase, trade, line }))}
                           </div>
+                          {quote(line)}
+                          {amount(line)}
                         </div>
-                        {quote(line)}
-                        {amount(line)}
+                        {note(line.notes)}
                       </div>
-                      {notes(line)}
+                    );
+                  };
+                  const heading = (
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span className="min-w-0 text-sm font-semibold text-slate-900">
+                        {trade.name}
+                        {trade.sqft ? <span className="ml-2 text-xs font-normal text-slate-500">{trade.sqft.toLocaleString()} sq ft</span> : null}
+                      </span>
+                      {info(trade.name, () => setSheet({ phase, trade }))}
                     </div>
                   );
-                  const heading = (
-                    <button disabled={readOnly} onClick={() => setSheet({ phase, trade })} className="min-w-0 text-left" aria-label={`Edit ${trade.name}`}>
-                      <span className="text-sm font-semibold text-slate-900 underline decoration-slate-300 underline-offset-4">{trade.name}</span>
-                      {trade.sqft ? <span className="ml-2 text-xs text-slate-500">{trade.sqft.toLocaleString()} sq ft</span> : null}
-                    </button>
-                  );
-                  const tradeNotes = trade.notes && <div className="whitespace-pre-line pt-1 text-xs text-amber-700">{trade.notes}</div>;
 
-                  if (solo) {
+                  if (compact) {
                     return (
                       <div key={trade.categoryId} className="border-b border-slate-200">
                         <div className="px-3 py-2 sm:px-4">
                           <div className={ROW}>
-                            <div className="min-w-0">
-                              {heading}
-                              <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                                {only && only.title.toLowerCase() !== trade.name.toLowerCase() && <span>{only.title}</span>}
-                                {only && !readOnly && (
-                                  <button onClick={() => setLineFor({ phase, trade, line: only })} className="text-xs font-medium text-slate-500">
-                                    Notes
-                                  </button>
-                                )}
-                                {only && addSub(only)}
-                              </div>
-                            </div>
-                            {only ? quote(only) : <span />}
-                            {only ? (
-                              amount(only)
+                            {heading}
+                            {own ? quote(own) : <span />}
+                            {own ? (
+                              amount(own)
                             ) : readOnly ? (
                               <span />
                             ) : (
@@ -363,10 +351,10 @@ export function PhasedEstimate() {
                               />
                             )}
                           </div>
-                          {tradeNotes}
-                          {only && notes(only)}
+                          {note(trade.notes)}
+                          {note(own?.notes ?? null)}
                         </div>
-                        {only && trade.lines.filter((l) => l.parentId === only.id).map(row)}
+                        {own && trade.lines.filter((l) => l.id !== own.id).map(row)}
                       </div>
                     );
                   }
@@ -374,22 +362,17 @@ export function PhasedEstimate() {
                   return (
                     <div key={trade.categoryId} className="border-b border-slate-200">
                       <div className="bg-slate-50 px-3 py-2 sm:px-4">
-                        <div className="flex items-baseline justify-between gap-3">
+                        <div className="flex items-center justify-between gap-3">
                           {heading}
                           <span className="text-sm font-semibold text-slate-700">{trade.totalCents ? formatCents(trade.totalCents) : ""}</span>
                         </div>
-                        {tradeNotes}
+                        {note(trade.notes)}
                       </div>
                       {trade.lines.map(row)}
-                      {!readOnly && (
-                        <button onClick={() => setLineFor({ phase, trade })} className="px-3 py-2 text-xs font-medium text-indigo-600 sm:px-4">
-                          + Add line to {trade.name}
-                        </button>
-                      )}
                     </div>
                   );
                 })}
-                {phase.trades.length === 0 && <div className="px-4 py-3 text-sm text-slate-500">No trades in this phase yet.</div>}
+                {phase.trades.length === 0 && <div className="px-4 py-3 text-sm text-slate-500">No categories in this phase yet.</div>}
 
                 <div className="border-t border-slate-100 px-3 pt-2 text-xs text-slate-500 sm:px-4">
                   Cost {formatCents(phase.linesCents)} · Profit {formatCents(phase.profitCents)} · Contingency {formatCents(phase.contingencyCents)}
@@ -542,13 +525,14 @@ export function PhasedEstimate() {
 
       {lineFor && (
         <LineSheet
+          key={lineFor.line?.id ?? `new-${lineFor.parent?.id ?? lineFor.trade.categoryId}`}
           heading={`${lineFor.trade.name} · ${phaseLabel(plan.phases.findIndex((p) => p.id === lineFor.phase.id), lineFor.phase.name)}`}
           line={lineFor.line}
           parentTitle={lineFor.parent?.title}
           // The first sub-line starts with the main line's figure, so it isn't lost.
           startKind={lineFor.parent?.kind}
           startCents={lineFor.parent && !lineFor.parent.hasSubs ? lineFor.parent.amountCents : 0}
-          onClose={() => setLineFor(null)}
+          onClose={() => setLineFor((current) => (current === lineFor ? null : current))}
           onSave={(values) =>
             save(() =>
               lineFor.line
@@ -557,6 +541,12 @@ export function PhasedEstimate() {
             )
           }
           onDelete={lineFor.line ? () => save(() => api.delete<ProjectPlan>(`${base}/items/${lineFor.line!.id}`)) : undefined}
+          // Line, sub-line, sub-sub-line: the third level takes nothing under it.
+          onAddSub={
+            lineFor.line && lineFor.line.depth + (ownLine(lineFor.trade) ? 0 : 1) < 2
+              ? (values) => setLineFor({ phase: lineFor.phase, trade: lineFor.trade, parent: { ...lineFor.line!, ...values } })
+              : undefined
+          }
         />
       )}
 
@@ -567,6 +557,11 @@ export function PhasedEstimate() {
           phaseName={phaseLabel(plan.phases.findIndex((p) => p.id === sheet.phase.id), sheet.phase.name)}
           trade={sheet.trade}
           onClose={() => setSheet(null)}
+          onAddSub={() => {
+            const { phase, trade } = sheet;
+            // Under the trade's own line if it has one, else directly under the trade.
+            setLineFor({ phase, trade, parent: ownLine(trade) });
+          }}
           onSaved={(next, renamed) => {
             setPlan(next);
             if (renamed) reloadCategories();

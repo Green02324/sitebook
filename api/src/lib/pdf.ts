@@ -899,9 +899,9 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   );
 
   b.gap(8);
-  b.subheading("By phase and trade");
+  b.subheading("By phase and category");
   const columns = [
-    { label: "Phase / trade", width: 162 },
+    { label: "Phase / category", width: 162 },
     { label: "Estimate", width: 70, align: "right" as const },
     { label: "Actual", width: 70, align: "right" as const },
     { label: "Difference", width: 70, align: "right" as const },
@@ -926,9 +926,10 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
         line(x.name, x.estimateCents, x.costCents, x.priceCents, x.paidCents),
         // Each estimate line under its trade, with what has been billed on it.
         ...x.lines
-          .filter((l) => (l.totalCents || l.totalSpentCents) && !(x.lines.length === 1 && l.title.toLowerCase() === x.name.toLowerCase()))
+          // The trade's own line (named like the trade) is already the row above.
+          .filter((l) => (l.totalCents || l.totalSpentCents) && !(l.depth === 0 && l.title.toLowerCase() === x.name.toLowerCase() && x.lines.filter((y) => y.depth === 0).length === 1))
           .map((l) => [
-            `${l.parentId ? "      " : "   "}${l.title}`,
+            `${"   ".repeat(l.depth + 1)}${l.title}`,
             formatCents(l.totalCents),
             formatCents(l.totalSpentCents),
             formatCents(l.totalSpentCents - l.totalCents),
@@ -955,7 +956,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   if (job.costs.length === 0) b.text("None recorded.", { size: 10 });
   for (const c of [...job.costs].reverse()) {
     b.row(`${c.date}  ${c.vendor ?? c.appliedTo}`, formatCents(c.amountCents));
-    const detail = [c.vendor ? c.appliedTo : null, c.note].filter(Boolean).join(" - ");
+    const detail = [c.vendor ? c.appliedTo : null, c.item, c.note].filter(Boolean).join(" - ");
     if (detail) b.paragraph(detail);
   }
 
@@ -966,7 +967,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     b.subheading("Cost per square foot (actual)");
     b.table(
       [
-        { label: "Trade", width: 152 },
+        { label: "Category", width: 152 },
         { label: "Sq ft", width: 60, align: "right" },
         { label: "Labor/sq ft", width: 100, align: "right" },
         { label: "Material/sq ft", width: 100, align: "right" },

@@ -8,6 +8,7 @@ import { useView, withViewParams } from "../../context/ViewContext";
 import { formatCents } from "../../lib/money";
 import { formatDay } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
+import { ownLine } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job } from "../../types";
 
@@ -125,7 +126,7 @@ function PhasedReport() {
         </div>
       </div>
 
-      <h2 className="mt-2 text-lg font-semibold text-slate-900">By phase and trade</h2>
+      <h2 className="mt-2 text-lg font-semibold text-slate-900">By phase and category</h2>
       {job.phases.map((phase, index) => {
         const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
         if (used.length === 0 && !phase.costCents) return null;
@@ -148,9 +149,9 @@ function PhasedReport() {
                     </span>
                   </div>
                   {x.lines
-                    .filter((l) => (l.totalCents || l.totalSpentCents) && !(x.lines.length === 1 && l.title.toLowerCase() === x.name.toLowerCase()))
+                    .filter((l) => (l.totalCents || l.totalSpentCents) && l.id !== ownLine(x)?.id)
                     .map((l) => (
-                      <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.parentId ? "pl-7" : "pl-3"}`}>
+                      <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.depth === 2 ? "pl-11" : l.depth === 1 ? "pl-7" : "pl-3"}`}>
                         <span className="min-w-0">
                           {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote In</span>}

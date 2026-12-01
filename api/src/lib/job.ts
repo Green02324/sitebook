@@ -36,10 +36,9 @@ export async function loadJob(projectId: string) {
     });
   }
 
-  const subLines = new Map<string, string[]>();
-  for (const line of plan.phases.flatMap((p) => p.trades.flatMap((t) => t.lines))) {
-    if (line.parentId) subLines.set(line.parentId, [...(subLines.get(line.parentId) ?? []), line.id]);
-  }
+  // Everything under each line, however deep.
+  const allLines = plan.phases.flatMap((p) => p.trades.flatMap((t) => t.lines));
+  const below = (id: string): string[] => allLines.filter((l) => l.parentId === id).flatMap((l) => [l.id, ...below(l.id)]);
 
   const allocation = allocatePayments(
     buckets,
@@ -49,7 +48,7 @@ export async function loadJob(projectId: string) {
       phaseId: p.phaseId,
       categoryId: p.phaseId ? p.categoryId : null,
       part: p.phaseId ? (p.targetItemId ?? p.costKind) : null,
-      lineIds: p.targetLineIds?.flatMap((id) => [id, ...(subLines.get(id) ?? [])]),
+      lineIds: p.targetLineIds?.flatMap((id) => [id, ...below(id)]),
     })),
   );
 
@@ -64,7 +63,8 @@ export async function loadJob(projectId: string) {
     date: iso(c.date),
     amountCents: c.amountCents,
     vendor: c.vendor,
-    note: c.notes ?? c.description,
+    item: c.description,
+    note: c.notes,
   });
 
   const phases = plan.phases.map((phase) => {
@@ -75,7 +75,7 @@ export async function loadJob(projectId: string) {
       ...phase.trades.map((t) => ({ categoryId: t.categoryId, name: t.name, estimateCents: t.totalCents, notes: t.notes, sqft: t.sqft, lines: t.lines })),
       ...extra.map((id) => ({
         categoryId: id,
-        name: tradeName.get(id) ?? "Trade",
+        name: tradeName.get(id) ?? "Category",
         estimateCents: 0,
         notes: null,
         sqft: null,
@@ -102,7 +102,8 @@ export async function loadJob(projectId: string) {
         ...t,
         // A main line's totals include everything under it.
         lines: withMoney.map((l) => {
-          const family = withMoney.filter((x) => x.id === l.id || x.parentId === l.id);
+          const ids = new Set([l.id, ...below(l.id)]);
+          const family = withMoney.filter((x) => ids.has(x.id));
           const sum = (key: "spentCents" | "priceCents" | "paidCents") => family.reduce((total, x) => total + x[key], 0);
           return { ...l, totalSpentCents: sum("spentCents"), totalPriceCents: sum("priceCents"), totalPaidCents: sum("paidCents") };
         }),
@@ -194,7 +195,8 @@ export async function loadJob(projectId: string) {
       appliedTo: [where(c.phaseId, c.categoryId, c.phase), lineTitle.get(c.targetItemId ?? "")].filter(Boolean).join(" · ") || "Not assigned",
       kind: c.costKind,
       vendor: c.vendor,
-      note: c.notes ?? c.description,
+      item: c.description,
+      note: c.notes,
     })),
     payments: [...payments].reverse().map((p) => {
       // Collapse the split to one figure per phase for a readable trail.

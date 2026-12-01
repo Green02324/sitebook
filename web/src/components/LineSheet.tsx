@@ -25,6 +25,7 @@ export function LineSheet({
   startCents = 0,
   onSave,
   onDelete,
+  onAddSub,
   onClose,
 }: {
   heading: string;
@@ -36,6 +37,8 @@ export function LineSheet({
   startCents?: number;
   onSave: (values: LineValues) => void;
   onDelete?: () => void;
+  // Absent at the deepest level.
+  onAddSub?: (values: LineValues) => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(line?.title ?? "");
@@ -97,6 +100,21 @@ export function LineSheet({
           Notes (only you see these)
           <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} className={field} />
         </label>
+        {onAddSub && (
+          <button
+            type="button"
+            onClick={() => {
+              // Keep anything just typed here before moving on to the new line.
+              const amountCents = line?.hasSubs || amount.trim() === "" ? 0 : parseMoney(amount);
+              if (!title.trim() || amountCents === null) return setError("Check the name and amount first.");
+              onSave({ title: title.trim(), kind, amountCents, notes, quoted });
+              onAddSub({ title: title.trim(), kind, amountCents, notes, quoted });
+            }}
+            className="rounded-md border border-indigo-200 px-4 py-2.5 text-sm font-semibold text-indigo-600"
+          >
+            + Add sub-line
+          </button>
+        )}
         {error && <div className="text-sm text-rose-600">{error}</div>}
         <div className="flex items-center justify-between gap-2 pt-1">
           {onDelete ? (

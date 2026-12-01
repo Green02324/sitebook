@@ -60,13 +60,21 @@ async function parseEntry(req: Request): Promise<Entry | string> {
   }
   const phase = phaseId ? await prisma.projectPhase.findFirst({ where: { id: String(phaseId), projectId } }) : null;
   if (phaseId && !phase) return "That phase isn't on this job";
-  if (categoryId && !(await prisma.category.findFirst({ where: { id: String(categoryId), projectId } }))) return "That trade isn't on this job";
+  if (categoryId && !(await prisma.category.findFirst({ where: { id: String(categoryId), projectId } }))) return "That category isn't on this job";
+  // "Other": a category typed in while entering the bill.
+  const typed = text((req.body as { newCategory?: unknown }).newCategory, 80);
+  let chosenId = categoryId ? String(categoryId) : null;
+  if (typed) {
+    if (!phase) return "Choose the phase it belongs to";
+    const made = await prisma.category.upsert({ where: { projectId_name: { projectId, name: typed } }, create: { projectId, name: typed }, update: {} });
+    chosenId = made.id;
+  }
   return {
     date: new Date(date),
     amountCents,
     phaseId: phase?.id ?? null,
     phase: phase?.name ?? null,
-    categoryId: categoryId ? String(categoryId) : null,
+    categoryId: chosenId,
     line: null,
   };
 }
@@ -88,6 +96,8 @@ for (const kind of ["costs", "payments"] as const) {
         costKind: line ? line.costKind : chosen,
         vendor: text(body.vendor, 120),
         notes: text(body.note),
+        // What was bought, when it isn't a line on the estimate.
+        description: line ? null : text(body.item, 160),
         targetItemId: line?.id ?? null,
       };
     }

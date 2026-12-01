@@ -9,6 +9,7 @@ import { Modal } from "../../components/Modal";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import { formatDay, todayLocal } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
+import { ownLine, underAny } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job, JobBill, JobCost, JobPayment, JobPhase, JobTrade } from "../../types";
 
@@ -201,7 +202,7 @@ export function PhasedActuals() {
               <span className="text-sm font-semibold text-rose-700">{formatCents(c.amountCents)}</span>
             </div>
             <div className="text-xs text-slate-600">{c.appliedTo}</div>
-            {c.note && <div className="whitespace-pre-line text-xs text-slate-500">{c.note}</div>}
+            {(c.item || c.note) && <div className="whitespace-pre-line text-xs text-slate-500">{[c.item, c.note].filter(Boolean).join(" — ")}</div>}
             {!readOnly && (
               <div className="mt-1 flex gap-4 text-xs font-medium">
                 <button onClick={() => setCost({ entry: c })} className="text-indigo-600">
@@ -304,11 +305,6 @@ function PhaseDetail({
   );
 }
 
-// A trade's only line, named like the trade, with nothing under it.
-function isEcho(trade: JobTrade, line: JobTrade["lines"][number]): boolean {
-  return !line.hasSubs && !line.parentId && trade.lines.length === 1 && line.title.toLowerCase() === trade.name.toLowerCase();
-}
-
 // "left" while there's room in the estimate, "over" once there isn't.
 function Remaining({ estimate, spent }: { estimate: number; spent: number }) {
   if (!spent) return <span className="text-slate-500">Estimate {formatCents(estimate)}</span>;
@@ -329,6 +325,7 @@ function BillRow({ bill, readOnly, onEdit }: { bill: JobBill; readOnly: boolean;
       <span className="min-w-0 truncate">
         {formatDay(bill.date)}
         {bill.vendor && ` · ${bill.vendor}`}
+        {bill.item && ` · ${bill.item}`}
         {bill.note && ` · ${bill.note}`}
       </span>
       <span className="shrink-0 font-medium text-slate-800">{formatCents(bill.amountCents)}</span>
@@ -407,9 +404,9 @@ function TradeBills({
 }) {
   const [showAll, setShowAll] = useState(false);
   // Lines nobody priced or billed stay folded away until asked for.
-  // A sub-line shows whenever the line above it does.
-  const live = new Set(trade.lines.filter((l) => !l.parentId && (l.totalCents > 0 || l.totalSpentCents > 0)).map((l) => l.id));
-  const used = trade.lines.filter((l) => live.has(l.parentId ?? l.id));
+  // Anything under a line shows whenever the line above it does.
+  const live = trade.lines.filter((l) => l.depth === 0 && (l.totalCents > 0 || l.totalSpentCents > 0)).map((l) => l.id);
+  const used = trade.lines.filter((l) => live.includes(l.id) || underAny(trade.lines, l, live));
   const lines = showAll ? trade.lines : used;
   const hidden = trade.lines.length - used.length;
   const spentOn = (kind: string) => trade.lines.filter((l) => l.kind === kind).reduce((sum, l) => sum + l.spentCents, 0);
@@ -435,8 +432,8 @@ function TradeBills({
       </div>
 
       {lines.map((line) => (
-        <div key={line.id} className={`border-t border-slate-100 py-2 pr-4 ${line.parentId ? "ml-5 border-l-2 border-l-slate-200 pl-3" : "pl-4"}`}>
-          {isEcho(trade, line) ? (
+        <div key={line.id} className={`border-t border-slate-100 py-2 pr-4 ${line.depth === 2 ? "ml-10 border-l-2 border-l-slate-200 pl-3" : line.depth === 1 ? "ml-5 border-l-2 border-l-slate-200 pl-3" : "pl-4"}`}>
+          {line.id === ownLine(trade)?.id ? (
             // The trade heading already says all of this.
             line.quoted && <div className="text-xs font-semibold text-emerald-700">✓ Quote In</div>
           ) : (
@@ -546,6 +543,8 @@ function useEntry(initial: { date: string; amountCents: number } | undefined, on
   return { date, fields, error, saving, submit };
 }
 
+const OTHER_CATEGORY = "__other__";
+
 function CostModal({
   job,
   entry,
@@ -566,8 +565,12 @@ function CostModal({
   const [vendor, setVendor] = useState(entry?.vendor ?? "");
   const [note, setNote] = useState(entry?.note ?? "");
   const [lineId, setLineId] = useState(entry?.lineId ?? preset?.lineId ?? "");
+  // "Other" lets a category be typed in; an item can be named when it isn't on the estimate.
+  const [newCategory, setNewCategory] = useState("");
+  const [item, setItem] = useState(entry?.item ?? "");
   const trades = job.phases.find((p) => p.id === phaseId)?.trades ?? [];
   const lines = trades.find((t) => t.categoryId === categoryId)?.lines ?? [];
+  const typing = categoryId === OTHER_CATEGORY;
 
   return (
     <Modal title={entry ? "Edit cost" : "Add cost"} onClose={onClose}>
@@ -575,9 +578,21 @@ function CostModal({
         className="flex flex-col gap-3"
         onSubmit={(e) => {
           e.preventDefault();
-          form.submit((amountCents) =>
-            onSubmit({ date: form.date, amountCents, phaseId: phaseId || null, categoryId: categoryId || null, lineId: lineId || null, kind, vendor, note }),
-          );
+          form.submit((amountCents) => {
+            if (typing && !newCategory.trim()) return Promise.reject(new Error("Type the new category's name."));
+            return onSubmit({
+              date: form.date,
+              amountCents,
+              phaseId: phaseId || null,
+              categoryId: typing ? null : categoryId || null,
+              newCategory: typing ? newCategory.trim() : null,
+              lineId: lineId || null,
+              item: lineId ? null : item,
+              kind,
+              vendor,
+              note,
+            });
+          });
         }}
       >
         {form.fields}
@@ -602,7 +617,7 @@ function CostModal({
         </label>
         <div className="grid grid-cols-2 gap-3">
           <label className={label}>
-            Trade
+            Category
             <select
               value={categoryId}
               onChange={(e) => {
@@ -618,6 +633,7 @@ function CostModal({
                   {t.name}
                 </option>
               ))}
+              <option value={OTHER_CATEGORY}>Other…</option>
             </select>
           </label>
           <label className={label}>
@@ -629,6 +645,13 @@ function CostModal({
             </select>
           </label>
         </div>
+        {!phaseId && <div className="-mt-1 text-xs text-slate-500">Choose a phase to pick a category.</div>}
+        {typing && (
+          <label className={label}>
+            New category name
+            <input autoFocus value={newCategory} onChange={(e) => setNewCategory(e.target.value)} className={field} placeholder="e.g. Well Water" />
+          </label>
+        )}
         {lines.length > 0 && (
           <label className={label}>
             Estimate line
@@ -636,10 +659,16 @@ function CostModal({
               <option value="">Not on the estimate</option>
               {lines.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.parentId ? `↳ ${l.title}` : l.title}
+                  {"↳ ".repeat(l.depth) + l.title}
                 </option>
               ))}
             </select>
+          </label>
+        )}
+        {!lineId && (
+          <label className={label}>
+            Material or item (optional)
+            <input value={item} onChange={(e) => setItem(e.target.value)} className={field} placeholder="e.g. Joist hangers" />
           </label>
         )}
         <label className={label}>
@@ -685,7 +714,7 @@ function PaymentModal({
   const picked = lines.filter((l) => lineIds.includes(l.id));
   // Ticking a main line covers its sub-lines; count each only once.
   const pickedOwed = lines
-    .filter((l) => lineIds.includes(l.id) || (l.parentId && lineIds.includes(l.parentId)))
+    .filter((l) => lineIds.includes(l.id) || underAny(lines, l, lineIds))
     .reduce((sum, l) => sum + Math.max(0, l.priceCents - l.paidCents), 0);
 
   return (
@@ -734,12 +763,12 @@ function PaymentModal({
             {listOpen && (
               <div className="mt-1 max-h-60 overflow-y-auto rounded-md border border-slate-200">
                 {lines.map((l) => (
-                  <label key={l.id} className={`flex items-start gap-3 border-b border-slate-100 py-2 pr-3 ${l.parentId ? "pl-9" : "pl-3"}`}>
+                  <label key={l.id} className={`flex items-start gap-3 border-b border-slate-100 py-2 pr-3 ${l.depth === 2 ? "pl-14" : l.depth === 1 ? "pl-9" : "pl-3"}`}>
                     <input
                       type="checkbox"
                       className="mt-0.5 h-5 w-5 shrink-0"
-                      checked={lineIds.includes(l.id) || Boolean(l.parentId && lineIds.includes(l.parentId))}
-                      disabled={Boolean(l.parentId && lineIds.includes(l.parentId))}
+                      checked={lineIds.includes(l.id) || underAny(lines, l, lineIds)}
+                      disabled={underAny(lines, l, lineIds)}
                       onChange={(e) => setLineIds((ids) => (e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id)))}
                     />
                     <span className="min-w-0 flex-1 text-sm text-slate-800">

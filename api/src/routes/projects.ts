@@ -323,7 +323,8 @@ router.get(
           ...line,
           phase: index < 0 ? line.phase : `Phase ${index + 1}: ${plan.phases[index].name}`,
           description: [
-            // A sub-line prints with the line it belongs to.
+            // A sub-line prints with the lines it sits under.
+            transactions.find((x) => x.id === transactions.find((y) => y.id === t.parentLineId)?.parentLineId)?.description,
             transactions.find((x) => x.id === t.parentLineId)?.description,
             t.quoted ? `${line.description ?? ""} (Quote In)` : line.description,
           ]

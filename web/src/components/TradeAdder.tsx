@@ -21,7 +21,7 @@ export function TradeAdder({ library, existing, onAdd }: { library: string[]; ex
           setTyping(false);
         }}
       >
-        <input autoFocus value={value} onChange={(e) => setValue(e.target.value)} className={field} placeholder="New trade name" />
+        <input autoFocus value={value} onChange={(e) => setValue(e.target.value)} className={field} placeholder="New category name" />
         <button className="rounded-md border border-slate-300 px-3 text-sm font-medium text-slate-700">Add</button>
       </form>
     );
@@ -35,9 +35,9 @@ export function TradeAdder({ library, existing, onAdd }: { library: string[]; ex
         else if (e.target.value) onAdd(e.target.value);
       }}
       className={`${field} text-slate-600`}
-      aria-label="Add a trade"
+      aria-label="Add a category"
     >
-      <option value="">+ Add a trade…</option>
+      <option value="">+ Add a category…</option>
       <option value={NEW}>Type a new one…</option>
       {options.map((t) => (
         <option key={t} value={t}>
