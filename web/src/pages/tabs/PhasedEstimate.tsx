@@ -306,14 +306,13 @@ export function PhasedEstimate() {
                     );
                   const note = (text: string | null) => text && <div className="mt-1 whitespace-pre-line text-xs text-amber-700">{text}</div>;
                   const row = (line: PlanLine) => {
-                    // Under the trade's own line, depth 1 is already a sub-line.
-                    const indent = own ? line.depth - 1 : line.depth;
+                    // Each level steps in from the one above: 1.1 under category 1,
+                    // then 1.1.1. Under the trade's own line, depth 1 is level one.
+                    const level = own ? line.depth : line.depth + 1;
                     return (
                       <div
                         key={line.id}
-                        className={`border-t border-slate-100 py-1.5 pr-3 sm:pr-4 ${indent > 0 || own ? "border-l-2 border-l-slate-200 pl-2" : "pl-3 sm:pl-4"} ${
-                          own ? (indent > 0 ? "ml-8" : "ml-4") : indent > 0 ? "ml-4" : ""
-                        }`}
+                        className={`border-t border-l-2 border-slate-100 border-l-slate-200 py-1.5 pl-2 pr-3 sm:pr-4 ${level >= 3 ? "ml-14" : level === 2 ? "ml-10" : "ml-6"}`}
                       >
                         <div className={ROW}>
                           <div className="flex min-w-0 items-center gap-1">

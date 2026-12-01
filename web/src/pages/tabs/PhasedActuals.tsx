@@ -568,6 +568,12 @@ function CategoryBills({
     top.current?.scrollIntoView({ block: "nearest" });
   }, []);
 
+  // Lines sit in from the category's name, and sub-lines further again.
+  const indent = (line: JobTrade["lines"][number]) => {
+    const level = own ? line.depth : line.depth + 1;
+    return level >= 3 ? "pl-16" : level === 2 ? "pl-12" : "pl-8";
+  };
+
   const bills = (line: JobTrade["lines"][number]) => (
     <>
       {line.bills.map((bill) => (
@@ -615,7 +621,7 @@ function CategoryBills({
                 onClick={() => setOpenId(isOpen ? null : line.id)}
                 aria-expanded={isOpen}
                 className={`flex w-full items-center justify-between gap-3 py-3 pr-4 text-left ${
-                  (own ? line.depth - 1 : line.depth) === 2 ? "pl-12" : (own ? line.depth - 1 : line.depth) === 1 ? "pl-8" : "pl-4"
+                  indent(line)
                 }`}
               >
                 <span className="min-w-0 text-sm text-slate-800">
@@ -625,7 +631,7 @@ function CategoryBills({
                 </span>
                 <Billed spent={line.totalSpentCents} estimate={line.totalCents} />
               </button>
-              {isOpen && <div className="px-4 pb-3">{bills(line)}</div>}
+              {isOpen && <div className={`pb-3 pr-4 ${indent(line)}`}>{bills(line)}</div>}
             </div>
           );
         })}

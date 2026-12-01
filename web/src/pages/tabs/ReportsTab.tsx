@@ -156,7 +156,7 @@ function PhasedReport() {
                   {x.lines
                     .filter((l) => (l.totalCents || l.totalSpentCents) && l.id !== ownLine(x)?.id)
                     .map((l) => (
-                      <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.depth === 2 ? "pl-11" : l.depth === 1 ? "pl-7" : "pl-3"}`}>
+                      <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${(ownLine(x) ? l.depth : l.depth + 1) >= 3 ? "pl-12" : (ownLine(x) ? l.depth : l.depth + 1) === 2 ? "pl-8" : "pl-4"}`}>
                         <span className="min-w-0">
                           {numbers.get(l.id)} {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote In</span>}
