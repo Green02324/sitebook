@@ -36,6 +36,11 @@ export async function loadJob(projectId: string) {
     });
   }
 
+  const subLines = new Map<string, string[]>();
+  for (const line of plan.phases.flatMap((p) => p.trades.flatMap((t) => t.lines))) {
+    if (line.parentId) subLines.set(line.parentId, [...(subLines.get(line.parentId) ?? []), line.id]);
+  }
+
   const allocation = allocatePayments(
     buckets,
     payments.map((p) => ({
@@ -44,7 +49,7 @@ export async function loadJob(projectId: string) {
       phaseId: p.phaseId,
       categoryId: p.phaseId ? p.categoryId : null,
       part: p.phaseId ? (p.targetItemId ?? p.costKind) : null,
-      lineIds: p.targetLineIds,
+      lineIds: p.targetLineIds?.flatMap((id) => [id, ...(subLines.get(id) ?? [])]),
     })),
   );
 
@@ -82,9 +87,7 @@ export async function loadJob(projectId: string) {
       const lineIds = new Set(t.lines.map((l) => l.id));
       const spent = (kind: string) => tradeCosts.filter((c) => c.costKind === kind).reduce((s, c) => s + c.amountCents, 0);
       const estimated = (kind: string) => t.lines.filter((l) => l.kind === kind).reduce((s, l) => s + l.amountCents, 0);
-      return {
-        ...t,
-        lines: t.lines.map((l) => {
+      const withMoney = t.lines.map((l) => {
           const bills = tradeCosts.filter((c) => c.targetItemId === l.id).map(bill);
           const mineOnly = (b: Bucket) => b.part === l.id;
           return {
@@ -94,6 +97,14 @@ export async function loadJob(projectId: string) {
             priceCents: sumWhere(mineOnly, prices),
             paidCents: sumWhere(mineOnly, allocation.paid),
           };
+        });
+      return {
+        ...t,
+        // A main line's totals include everything under it.
+        lines: withMoney.map((l) => {
+          const family = withMoney.filter((x) => x.id === l.id || x.parentId === l.id);
+          const sum = (key: "spentCents" | "priceCents" | "paidCents") => family.reduce((total, x) => total + x[key], 0);
+          return { ...l, totalSpentCents: sum("spentCents"), totalPriceCents: sum("priceCents"), totalPaidCents: sum("paidCents") };
         }),
         laborCostCents: spent("LABOR"),
         materialCostCents: spent("MATERIAL"),
@@ -220,6 +231,21 @@ export async function loadJob(projectId: string) {
     }),
   };
 
-  const labelled = result.phases.map((p, i) => ({ ...p, name: `Phase ${i + 1}: ${p.name}` }));
+  // The review reads each main line as one figure, sub-lines included.
+  const labelled = result.phases.map((p, i) => ({
+    ...p,
+    name: `Phase ${i + 1}: ${p.name}`,
+    trades: p.trades.map((t) => ({
+      ...t,
+      lines: t.lines
+        .filter((l) => !l.parentId)
+        .map((l) => ({
+          title: l.title,
+          amountCents: l.totalCents,
+          spentCents: l.totalSpentCents,
+          quoted: l.quoted || (l.hasSubs && t.lines.filter((x) => x.parentId === l.id).every((x) => x.quoted)),
+        })),
+    })),
+  }));
   return { ...result, review: reviewJob({ done: plan.status === "COMPLETED", totals: result.totals, phases: labelled }) };
 }

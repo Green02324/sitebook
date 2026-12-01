@@ -78,7 +78,6 @@ export function NewProjectPage() {
   const [savedTypes, setSavedTypes] = useState<string[]>([]);
   const [type, setType] = useState("");
   const [otherType, setOtherType] = useState("");
-  const [details, setDetails] = useState("");
 
   const [outline, setOutline] = useState<Outline | null>(null);
   // What the outline was planned from, so Back and Next don't re-plan.
@@ -117,13 +116,14 @@ export function NewProjectPage() {
     setError(null);
     try {
       const result = await api.post<Outline>("/estimate-outline", {
+        title: name,
         projectType: typeName,
         templateNames,
-        details: [summary, details].filter((x) => x.trim()).join("\n\n"),
+        details: summary,
       });
       setOutline(result);
       setExcluded(new Set());
-      setPlannedFor(`${typeName}|${summary}|${details}`);
+      setPlannedFor(`${name}|${typeName}|${summary}`);
       setMilestones([]);
     } catch (e) {
       setOutline(null);
@@ -138,7 +138,7 @@ export function NewProjectPage() {
     if (step === 0 && !name.trim()) return setError("Give the project a name.");
     if (step === 1) {
       if (!typeName) return setError("Choose a project type.");
-      if (!outline || plannedFor !== `${typeName}|${summary}|${details}`) plan();
+      if (!outline || plannedFor !== `${name}|${typeName}|${summary}`) plan();
     }
     if (step === 2) {
       if (chosen.length === 0) return setError("Keep at least one trade.");
@@ -250,8 +250,16 @@ export function NewProjectPage() {
           </button>
           <label className={labelClass}>
             Project summary
-            <textarea value={summary} onChange={(e) => setSummary(e.target.value)} rows={4} className={inputClass} />
-            <span className="mt-1 block text-xs font-normal text-slate-500">Prints on the client's estimate, and is used to plan the job.</span>
+            <textarea
+              value={summary}
+              onChange={(e) => setSummary(e.target.value)}
+              rows={8}
+              className={inputClass}
+              placeholder="Describe the work in as much detail as you can, so the line items can be predicted accurately: size, rooms, what's being removed, foundation, windows and doors, finishes, subcontractors, and anything unusual about the site."
+            />
+            <span className="mt-1 block text-xs font-normal text-slate-500">
+              The project title and this summary are used to build your estimate, and may be sent to the AI service. The summary also prints on the client's estimate.
+            </span>
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className={labelClass}>
@@ -279,19 +287,6 @@ export function NewProjectPage() {
           {type === OTHER && (
             <input value={otherType} onChange={(e) => setOtherType(e.target.value)} className={inputClass} placeholder="e.g. Garage conversion" aria-label="Project type" />
           )}
-          <label className={`${labelClass} mt-3 block`}>
-            Anything the planner should know? (optional)
-            <textarea
-              value={details}
-              onChange={(e) => setDetails(e.target.value)}
-              rows={4}
-              className={inputClass}
-              placeholder="e.g. 556 sq ft one-story addition on a crawl space, full bath, 8 windows, deck extension"
-            />
-            <span className="mt-1 block text-xs font-normal text-slate-500">
-              More detail gives a better plan. Leave out client names: this text and the summary may be sent to the AI service.
-            </span>
-          </label>
         </div>
       )}
 
@@ -327,7 +322,9 @@ export function NewProjectPage() {
                         <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={!excluded.has(key)} onChange={() => toggle([key], excluded.has(key))} />
                         <span className="min-w-0 text-sm text-slate-800">
                           {t.name}
-                          <span className="block text-xs text-slate-500">{t.lines.map((l) => l.title).join(" · ")}</span>
+                          <span className="block text-xs text-slate-500">
+                            {t.lines.map((l) => (l.subLines?.length ? `${l.title} (${l.subLines.map((x) => x.title).join(", ")})` : l.title)).join(" · ")}
+                          </span>
                         </span>
                       </label>
                     );

@@ -27,7 +27,12 @@ function overLimit(userId: string): boolean {
 router.post(
   "/",
   ah(async (req, res) => {
-    const { projectType, templateNames, details } = req.body as { projectType?: unknown; templateNames?: unknown; details?: unknown };
+    const { title, projectType, templateNames, details } = req.body as {
+      title?: unknown;
+      projectType?: unknown;
+      templateNames?: unknown;
+      details?: unknown;
+    };
     const type = typeof projectType === "string" ? projectType.trim().slice(0, 120) : "";
     if (!type) {
       res.status(400).json({ error: "Choose a project type" });
@@ -51,8 +56,9 @@ router.post(
 
     try {
       const phases = await draftOutline({
+        title: typeof title === "string" ? title.trim().slice(0, 200) : "",
         projectType: type,
-        details: typeof details === "string" ? details.trim().slice(0, 4000) : "",
+        details: typeof details === "string" ? details.trim().slice(0, 12000) : "",
         usual: templates.flat(),
       });
       res.json({ source: "ai", phases });

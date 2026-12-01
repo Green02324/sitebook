@@ -926,8 +926,15 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
         line(x.name, x.estimateCents, x.costCents, x.priceCents, x.paidCents),
         // Each estimate line under its trade, with what has been billed on it.
         ...x.lines
-          .filter((l) => l.amountCents || l.spentCents)
-          .map((l) => [`   ${l.title}`, formatCents(l.amountCents), formatCents(l.spentCents), formatCents(l.spentCents - l.amountCents), "", ""]),
+          .filter((l) => l.totalCents || l.totalSpentCents)
+          .map((l) => [
+            `${l.parentId ? "      " : "   "}${l.title}`,
+            formatCents(l.totalCents),
+            formatCents(l.totalSpentCents),
+            formatCents(l.totalSpentCents - l.totalCents),
+            "",
+            "",
+          ]),
       ]),
       line("Phase total", phase.estimateCents, phase.costCents, phase.priceCents, phase.paidCents),
     ]);

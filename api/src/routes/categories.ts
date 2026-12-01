@@ -70,12 +70,18 @@ router.delete(
       res.status(404).json({ error: "Category not found" });
       return;
     }
-    const inUse = await prisma.transaction.count({ where: { categoryId: existing.id } });
+    // Unpriced estimate lines (which every new trade starts with) don't count.
+    const inUse = await prisma.transaction.count({
+      where: { categoryId: existing.id, OR: [{ mode: "ACTUAL" }, { amountCents: { gt: 0 } }] },
+    });
     if (inUse > 0) {
-      res.status(409).json({ error: "Cannot delete a category that has transactions" });
+      res.status(409).json({ error: "This has amounts entered against it. Remove those first." });
       return;
     }
-    await prisma.category.delete({ where: { id: existing.id } });
+    await prisma.$transaction([
+      prisma.transaction.deleteMany({ where: { categoryId: existing.id } }),
+      prisma.category.delete({ where: { id: existing.id } }),
+    ]);
     res.status(204).end();
   }),
 );

@@ -41,7 +41,7 @@ export async function loadPlan(projectId: string) {
 
   const phaseViews = phases.map((phase) => {
     const trades = phase.trades.map((t) => {
-      const mine = lines
+      const flat = lines
         .filter((l) => l.phaseId === phase.id && l.categoryId === t.categoryId)
         .map((l) => ({
           id: l.id,
@@ -50,7 +50,20 @@ export async function loadPlan(projectId: string) {
           amountCents: l.amountCents,
           notes: l.notes,
           quoted: l.quoted,
+          parentId: l.parentLineId as string | null,
         }));
+      // Each main line, followed by its sub-lines, with the line's full total.
+      const ids = new Set(flat.map((l) => l.id));
+      const mine = flat
+        .filter((l) => !l.parentId || !ids.has(l.parentId))
+        .flatMap((top) => {
+          const subs = flat.filter((l) => l.parentId === top.id);
+          const totalCents = subs.reduce((sum, l) => sum + l.amountCents, top.amountCents);
+          return [
+            { ...top, parentId: null as string | null, hasSubs: subs.length > 0, totalCents },
+            ...subs.map((l) => ({ ...l, hasSubs: false, totalCents: l.amountCents })),
+          ];
+        });
       return {
         categoryId: t.categoryId,
         name: t.category.name,
@@ -338,11 +351,25 @@ router.post(
       return;
     }
     const sortOrder = await prisma.transaction.count({ where: { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" } });
+    const parentId = typeof req.body?.parentId === "string" ? req.body.parentId : null;
+    const parent = parentId
+      ? await prisma.transaction.findFirst({
+          where: { id: parentId, projectId: req.project!.id, phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" },
+        })
+      : null;
+    // One level only: a sub-line can't have its own sub-lines.
+    if (parentId && (!parent || parent.parentLineId)) {
+      res.status(400).json({ error: "That line can't take sub-lines" });
+      return;
+    }
+    // Once a line has sub-lines its figure is theirs to carry.
+    if (parent && parent.amountCents > 0) await prisma.transaction.update({ where: { id: parent.id }, data: { amountCents: 0 } });
     await prisma.transaction.create({
       data: {
-        costKind: "OTHER",
+        costKind: parent?.costKind ?? "OTHER",
         amountCents: 0,
         ...data,
+        parentLineId: parent?.id ?? null,
         sortOrder,
         projectId: req.project!.id,
         phaseId: found.phase.id,
@@ -364,6 +391,10 @@ router.put(
       res.status(400).json({ error: data });
       return;
     }
+    // A line with sub-lines totals them; it takes no amount of its own.
+    if (data.amountCents !== undefined && (await prisma.transaction.count({ where: { parentLineId: req.params.itemId, projectId: req.project!.id } }))) {
+      delete data.amountCents;
+    }
     await prisma.transaction.updateMany({ where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE" }, data });
     await reply(req, res);
   }),
@@ -372,7 +403,9 @@ router.put(
 router.delete(
   "/items/:itemId",
   ah(async (req, res) => {
-    await prisma.transaction.deleteMany({ where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE" } });
+    await prisma.transaction.deleteMany({
+      where: { projectId: req.project!.id, mode: "ESTIMATE", OR: [{ id: req.params.itemId }, { parentLineId: req.params.itemId }] },
+    });
     await reply(req, res);
   }),
 );

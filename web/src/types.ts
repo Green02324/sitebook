@@ -308,6 +308,10 @@ export interface PlanLine {
   notes: string | null;
   // A real contractor quote, not an estimate.
   quoted: boolean;
+  // Set on a sub-line. A line with sub-lines shows their total.
+  parentId: string | null;
+  hasSubs: boolean;
+  totalCents: number;
 }
 
 export interface PlanTrade {
@@ -321,7 +325,7 @@ export interface PlanTrade {
 
 export interface OutlinePhase {
   name: string;
-  trades: { name: string; lines: { title: string; kind: LineKind }[] }[];
+  trades: { name: string; lines: { title: string; kind: LineKind; subLines?: { title: string; kind: LineKind }[] }[] }[];
 }
 
 export interface PlanPhase {
@@ -379,7 +383,15 @@ export interface JobTrade {
   materialCostCents: number;
   laborEstimateCents: number;
   materialEstimateCents: number;
-  lines: (PlanLine & { bills: JobBill[]; spentCents: number; priceCents: number; paidCents: number })[];
+  lines: (PlanLine & {
+    bills: JobBill[];
+    spentCents: number;
+    priceCents: number;
+    paidCents: number;
+    totalSpentCents: number;
+    totalPriceCents: number;
+    totalPaidCents: number;
+  })[];
   otherBills: JobBill[];
 }
 

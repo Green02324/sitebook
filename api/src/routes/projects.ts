@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { randomUUID } from "crypto";
 import type { Request } from "express";
 import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
@@ -174,20 +175,32 @@ router.post(
           });
           // Every line starts unpriced, ready for figures and quotes.
           await tx.transaction.createMany({
-            data: phase.trades.flatMap((t) =>
-              t.lines.map((line, i) => ({
+            data: phase.trades.flatMap((t) => {
+              const shared = {
                 projectId: project.id,
                 phaseId: created.id,
                 phase: phase.name,
                 categoryId: categoryId.get(t.name)!,
                 type: "DEBIT" as const,
                 mode: "ESTIMATE" as const,
-                costKind: line.kind,
-                description: line.title,
                 amountCents: 0,
-                sortOrder: i,
-              })),
-            ),
+              };
+              let position = 0;
+              return t.lines.flatMap((line) => {
+                // The id is made here so sub-lines can point at their line.
+                const id = randomUUID();
+                return [
+                  { ...shared, id, costKind: line.kind, description: line.title, sortOrder: position++ },
+                  ...(line.subLines ?? []).map((sub) => ({
+                    ...shared,
+                    costKind: sub.kind,
+                    description: sub.title,
+                    parentLineId: id,
+                    sortOrder: position++,
+                  })),
+                ];
+              });
+            }),
           });
         }
 
@@ -309,7 +322,13 @@ router.get(
         return {
           ...line,
           phase: index < 0 ? line.phase : `Phase ${index + 1}: ${plan.phases[index].name}`,
-          description: t.quoted ? `${line.description ?? ""} (quoted)` : line.description,
+          description: [
+            // A sub-line prints with the line it belongs to.
+            transactions.find((x) => x.id === t.parentLineId)?.description,
+            t.quoted ? `${line.description ?? ""} (quoted)` : line.description,
+          ]
+            .filter(Boolean)
+            .join(" - "),
         };
       });
     const credits = transactions.filter((t) => t.type === "CREDIT").map(toLine);

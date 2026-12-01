@@ -36,7 +36,7 @@ function chosenLines(phase: JobPhase | undefined, from: { lineIds?: string[]; ca
 }
 
 export function PhasedActuals() {
-  const { project, readOnly } = useOutletContext<ProjectDetailContext>();
+  const { project, readOnly, tradesVersion } = useOutletContext<ProjectDetailContext>();
   const view = useView();
   const base = `/projects/${project.id}/job`;
   const [job, setJob] = useState<Job | null>(null);
@@ -51,7 +51,7 @@ export function PhasedActuals() {
       .then(setJob)
       .catch((e) => setError((e as Error).message));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, view.targetUserId, view.readOnly]);
+  }, [project.id, view.targetUserId, view.readOnly, tradesVersion]);
 
   async function remove(path: string, question: string) {
     if (!confirm(question)) return;
@@ -402,7 +402,9 @@ function TradeBills({
 }) {
   const [showAll, setShowAll] = useState(false);
   // Lines nobody priced or billed stay folded away until asked for.
-  const used = trade.lines.filter((l) => l.amountCents > 0 || l.bills.length > 0);
+  // A sub-line shows whenever the line above it does.
+  const live = new Set(trade.lines.filter((l) => !l.parentId && (l.totalCents > 0 || l.totalSpentCents > 0)).map((l) => l.id));
+  const used = trade.lines.filter((l) => live.has(l.parentId ?? l.id));
   const lines = showAll ? trade.lines : used;
   const hidden = trade.lines.length - used.length;
   const spentOn = (kind: string) => trade.lines.filter((l) => l.kind === kind).reduce((sum, l) => sum + l.spentCents, 0);
@@ -428,21 +430,21 @@ function TradeBills({
       </div>
 
       {lines.map((line) => (
-        <div key={line.id} className="border-t border-slate-100 px-4 py-2">
+        <div key={line.id} className={`border-t border-slate-100 py-2 pr-4 ${line.parentId ? "ml-5 border-l-2 border-l-slate-200 pl-3" : "pl-4"}`}>
           <div className="flex items-baseline justify-between gap-3">
             <span className="min-w-0 text-sm text-slate-800">
               {line.title}
               {line.quoted && <span className="ml-2 text-xs font-semibold text-emerald-700">✓ Quote</span>}
             </span>
-            <span className="shrink-0 text-sm font-medium text-slate-900">{line.spentCents ? formatCents(line.spentCents) : ""}</span>
+            <span className="shrink-0 text-sm font-medium text-slate-900">{line.totalSpentCents ? formatCents(line.totalSpentCents) : ""}</span>
           </div>
           <div className="text-right text-xs">
-            <Remaining estimate={line.amountCents} spent={line.spentCents} />
+            <Remaining estimate={line.totalCents} spent={line.totalSpentCents} />
           </div>
           {line.bills.map((bill) => (
             <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
           ))}
-          {!readOnly && (
+          {!readOnly && !line.hasSubs && (
             // The same supplier usually sends the next bill too.
             <NextBill
               title={line.title}
@@ -622,7 +624,7 @@ function CostModal({
               <option value="">Not on the estimate</option>
               {lines.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {l.title}
+                  {l.parentId ? `↳ ${l.title}` : l.title}
                 </option>
               ))}
             </select>
@@ -669,7 +671,10 @@ function PaymentModal({
   const phase = job.phases.find((p) => p.id === phaseId);
   const lines = phase?.trades.flatMap((t) => t.lines.map((l) => ({ ...l, trade: t.name }))) ?? [];
   const picked = lines.filter((l) => lineIds.includes(l.id));
-  const pickedOwed = picked.reduce((sum, l) => sum + Math.max(0, l.priceCents - l.paidCents), 0);
+  // Ticking a main line covers its sub-lines; count each only once.
+  const pickedOwed = lines
+    .filter((l) => lineIds.includes(l.id) || (l.parentId && lineIds.includes(l.parentId)))
+    .reduce((sum, l) => sum + Math.max(0, l.priceCents - l.paidCents), 0);
 
   return (
     <Modal title={entry ? "Edit payment" : "Record payment"} onClose={onClose}>
@@ -717,11 +722,12 @@ function PaymentModal({
             {listOpen && (
               <div className="mt-1 max-h-60 overflow-y-auto rounded-md border border-slate-200">
                 {lines.map((l) => (
-                  <label key={l.id} className="flex items-start gap-3 border-b border-slate-100 px-3 py-2">
+                  <label key={l.id} className={`flex items-start gap-3 border-b border-slate-100 py-2 pr-3 ${l.parentId ? "pl-9" : "pl-3"}`}>
                     <input
                       type="checkbox"
                       className="mt-0.5 h-5 w-5 shrink-0"
-                      checked={lineIds.includes(l.id)}
+                      checked={lineIds.includes(l.id) || Boolean(l.parentId && lineIds.includes(l.parentId))}
+                      disabled={Boolean(l.parentId && lineIds.includes(l.parentId))}
                       onChange={(e) => setLineIds((ids) => (e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id)))}
                     />
                     <span className="min-w-0 flex-1 text-sm text-slate-800">
@@ -729,7 +735,7 @@ function PaymentModal({
                       <span className="block text-xs text-slate-500">{l.trade}</span>
                     </span>
                     <span className="shrink-0 text-right text-xs text-slate-600">
-                      {l.priceCents === 0 ? "not priced" : l.paidCents >= l.priceCents ? "paid" : `owes ${formatCents(l.priceCents - l.paidCents)}`}
+                      {l.totalPriceCents === 0 ? "not priced" : l.totalPaidCents >= l.totalPriceCents ? "paid" : `owes ${formatCents(l.totalPriceCents - l.totalPaidCents)}`}
                     </span>
                   </label>
                 ))}

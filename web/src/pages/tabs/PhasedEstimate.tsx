@@ -77,7 +77,7 @@ interface TemplateChange {
 }
 
 export function PhasedEstimate() {
-  const { project, readOnly, reloadCategories } = useOutletContext<ProjectDetailContext>();
+  const { project, readOnly, reloadCategories, tradesVersion } = useOutletContext<ProjectDetailContext>();
   const view = useView();
   const base = `/projects/${project.id}/plan`;
   const [plan, setPlan] = useState<ProjectPlan | null>(null);
@@ -90,7 +90,8 @@ export function PhasedEstimate() {
   const [newPhase, setNewPhase] = useState("");
   const [sheet, setSheet] = useState<{ phase: PlanPhase; trade: PlanTrade } | null>(null);
   const [editingSchedule, setEditingSchedule] = useState(false);
-  const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine } | null>(null);
+  // `parent` is set when adding a sub-line under it.
+  const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine; parent?: PlanLine } | null>(null);
   // Whether the client's copy shows a price per phase; remembered on this device.
   const [phaseCosts, setPhaseCosts] = useState(() => {
     try {
@@ -115,7 +116,7 @@ export function PhasedEstimate() {
       .catch((e) => setError((e as Error).message));
     if (!readOnly) api.get<TemplatesResponse>("/templates").then((t) => setLibrary(t.trades)).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id, view.targetUserId, view.readOnly]);
+  }, [project.id, view.targetUserId, view.readOnly, tradesVersion]);
 
   async function save(request: () => Promise<ProjectPlan>, change?: TemplateChange) {
     setError(null);
@@ -264,15 +265,18 @@ export function PhasedEstimate() {
                     {trade.lines.map((line) => {
                       const update = (body: Partial<LineValues>) => save(() => api.put<ProjectPlan>(`${base}/items/${line.id}`, body));
                       return (
-                        <div key={line.id} className="border-t border-slate-100 px-3 py-2 sm:px-4">
+                        <div
+                          key={line.id}
+                          className={`border-t border-slate-100 py-2 pr-3 sm:pr-4 ${line.parentId ? "ml-5 border-l-2 border-l-slate-200 pl-3" : "pl-3 sm:pl-4"}`}
+                        >
                           <div className="flex items-center gap-2">
                             <button disabled={readOnly} onClick={() => setLineFor({ phase, trade, line })} className="min-w-0 flex-1 text-left">
                               <span className="block text-sm text-slate-800">{line.title}</span>
                               <span className="block text-xs text-slate-500">{KIND_LABELS[line.kind]}</span>
                             </button>
                             <div className="w-28 shrink-0 text-right">
-                              {readOnly ? (
-                                <span className="text-sm text-slate-700">{formatCents(line.amountCents)}</span>
+                              {readOnly || line.hasSubs ? (
+                                <span className={`text-sm text-slate-700 ${line.hasSubs ? "font-semibold" : ""}`}>{formatCents(line.totalCents)}</span>
                               ) : (
                                 <MoneyInput cents={line.amountCents} label={`${trade.name} ${line.title}`} onSave={(amountCents) => update({ amountCents })} />
                               )}
@@ -288,6 +292,11 @@ export function PhasedEstimate() {
                             />
                             Contractor Quote received
                           </label>
+                          {!readOnly && !line.parentId && (
+                            <button onClick={() => setLineFor({ phase, trade, parent: line })} className="mt-1 block text-xs font-medium text-indigo-600">
+                              + Add sub-line
+                            </button>
+                          )}
                           {line.notes && (
                             <button
                               disabled={readOnly}
@@ -462,12 +471,16 @@ export function PhasedEstimate() {
         <LineSheet
           heading={`${lineFor.trade.name} · ${phaseLabel(plan.phases.findIndex((p) => p.id === lineFor.phase.id), lineFor.phase.name)}`}
           line={lineFor.line}
+          parentTitle={lineFor.parent?.title}
+          // The first sub-line starts with the main line's figure, so it isn't lost.
+          startKind={lineFor.parent?.kind}
+          startCents={lineFor.parent && !lineFor.parent.hasSubs ? lineFor.parent.amountCents : 0}
           onClose={() => setLineFor(null)}
           onSave={(values) =>
             save(() =>
               lineFor.line
                 ? api.put<ProjectPlan>(`${base}/items/${lineFor.line.id}`, values)
-                : api.post<ProjectPlan>(`${base}/phases/${lineFor.phase.id}/trades/${lineFor.trade.categoryId}/items`, values),
+                : api.post<ProjectPlan>(`${base}/phases/${lineFor.phase.id}/trades/${lineFor.trade.categoryId}/items`, { ...values, parentId: lineFor.parent?.id }),
             )
           }
           onDelete={lineFor.line ? () => save(() => api.delete<ProjectPlan>(`${base}/items/${lineFor.line!.id}`)) : undefined}

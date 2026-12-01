@@ -8,7 +8,8 @@ import { ProjectForm, type ProjectFormPayload } from "../components/ProjectForm"
 import { BackLink } from "../components/BackLink";
 import { formatCents } from "../lib/money";
 import { mapsUrl } from "../lib/maps";
-import type { Category, Project } from "../types";
+import { phaseLabel } from "../lib/phase";
+import type { Category, Project, ProjectPlan } from "../types";
 
 function basePath(readOnly: boolean, targetUserId: string): string {
   return readOnly ? `/admin/users/${targetUserId}` : "";
@@ -19,6 +20,8 @@ export interface ProjectDetailContext {
   categories: Category[];
   reloadCategories: () => void;
   readOnly: boolean;
+  // Bumped when trades change from the header, so the open tab re-reads.
+  tradesVersion: number;
 }
 
 export function ProjectDetail() {
@@ -29,6 +32,7 @@ export function ProjectDetail() {
   const [project, setProject] = useState<Project | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [showSettings, setShowSettings] = useState(false);
+  const [tradesVersion, setTradesVersion] = useState(0);
   const [showEdit, setShowEdit] = useState(false);
   const [showDelete, setShowDelete] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -93,7 +97,7 @@ export function ProjectDetail() {
   const tabClass = ({ isActive }: { isActive: boolean }) =>
     `border-b-2 px-1 pb-2 text-sm font-medium ${isActive ? "border-indigo-600 text-indigo-600" : "border-transparent text-slate-500 hover:text-slate-700"}`;
 
-  const outletContext: ProjectDetailContext = { project, categories, reloadCategories: loadCategories, readOnly: view.readOnly };
+  const outletContext: ProjectDetailContext = { project, categories, reloadCategories: loadCategories, readOnly: view.readOnly, tradesVersion };
 
   return (
     <div className="flex flex-col gap-6">
@@ -175,7 +179,15 @@ export function ProjectDetail() {
       <Outlet context={outletContext} />
 
       {showSettings && (
-        <CategorySettingsModal project={project} categories={categories} onClose={() => setShowSettings(false)} onChanged={loadCategories} />
+        <CategorySettingsModal
+          project={project}
+          categories={categories}
+          onClose={() => setShowSettings(false)}
+          onChanged={() => {
+            loadCategories();
+            setTradesVersion((v) => v + 1);
+          }}
+        />
       )}
 
       {showEdit && (
@@ -302,12 +314,44 @@ function CategorySettingsModal({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [newName, setNewName] = useState("");
+  // Phased jobs: a new trade has to be put in one or more phases.
+  const [phases, setPhases] = useState<ProjectPlan["phases"]>([]);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const noun = project.isPhased ? "trade" : "category";
+
+  function loadPhases() {
+    if (project.isPhased) api.get<ProjectPlan>(`/projects/${project.id}/plan`).then((p) => setPhases(p.phases)).catch(() => {});
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(loadPhases, [project.id]);
+
+  async function handleAdd() {
+    setError(null);
+    const name = newName.trim();
+    if (!name) return setError(`Name the new ${noun}.`);
+    if (project.isPhased && chosen.length === 0) return setError("Tick at least one phase for it.");
+    try {
+      if (project.isPhased) {
+        for (const phaseId of chosen) await api.post(`/projects/${project.id}/plan/phases/${phaseId}/trades`, { name });
+      } else {
+        await api.post(`/projects/${project.id}/categories`, { name });
+      }
+      setNewName("");
+      setChosen([]);
+      loadPhases();
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
 
   async function handleRename(id: string) {
     setError(null);
     try {
       await api.put(`/projects/${project.id}/categories/${id}`, { name: renameValue });
       setRenamingId(null);
+      loadPhases();
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -325,8 +369,45 @@ function CategorySettingsModal({
   }
 
   return (
-    <Modal title="Manage Categories" onClose={onClose}>
+    <Modal title={project.isPhased ? "Trades" : "Manage Categories"} onClose={onClose}>
       <div className="flex flex-col gap-2">
+        <form
+          className="flex flex-col gap-2 rounded-md border border-slate-200 p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleAdd();
+          }}
+        >
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm"
+                placeholder={`Add a ${noun}`}
+                aria-label={`New ${noun} name`}
+              />
+            </div>
+            <button className="shrink-0 rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">Add</button>
+          </div>
+          {project.isPhased && newName.trim() && (
+            <div>
+              <div className="text-xs font-medium text-slate-600">Which phase?</div>
+              {phases.map((p, i) => (
+                <label key={p.id} className="flex items-center gap-3 py-1 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    className="h-5 w-5 shrink-0"
+                    checked={chosen.includes(p.id)}
+                    onChange={(e) => setChosen((ids) => (e.target.checked ? [...ids, p.id] : ids.filter((x) => x !== p.id)))}
+                  />
+                  {phaseLabel(i, p.name)}
+                </label>
+              ))}
+            </div>
+          )}
+          {error && <div className="text-sm text-rose-600">{error}</div>}
+        </form>
         {categories.map((c) => (
           <div key={c.id} className="flex items-center justify-between gap-2 rounded-md border border-slate-200 px-3 py-2">
             {renamingId === c.id ? (
@@ -338,7 +419,17 @@ function CategorySettingsModal({
                 className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-sm"
               />
             ) : (
-              <span className="text-sm text-slate-700">{c.name}</span>
+              <span className="min-w-0 text-sm text-slate-700">
+                {c.name}
+                {project.isPhased && (
+                  <span className="block text-xs text-slate-500">
+                    {phases
+                      .map((p, i) => (p.trades.some((t) => t.categoryId === c.id) ? `Phase ${i + 1}` : null))
+                      .filter(Boolean)
+                      .join(", ") || "Not in a phase"}
+                  </span>
+                )}
+              </span>
             )}
             <div className="flex gap-2 text-xs font-medium">
               {renamingId === c.id ? (
@@ -362,8 +453,7 @@ function CategorySettingsModal({
             </div>
           </div>
         ))}
-        {categories.length === 0 && <div className="text-sm text-slate-500">No categories yet — add one from a transaction.</div>}
-        {error && <div className="text-sm text-rose-600">{error}</div>}
+        {categories.length === 0 && <div className="text-sm text-slate-500">None yet.</div>}
       </div>
     </Modal>
   );

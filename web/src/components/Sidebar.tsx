@@ -5,6 +5,7 @@ import { useView, withViewParams } from "../context/ViewContext";
 import { useIsMobile } from "../lib/useIsMobile";
 import { HOURS_LABEL, OVERHEAD_LABEL } from "../lib/labels";
 import { ThemeToggle } from "./ThemeToggle";
+import { NavIcon } from "./NavIcon";
 import { api } from "../api";
 import type { Project } from "../types";
 
@@ -28,7 +29,8 @@ function ProjectsNavList({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div>
       <div className="flex items-center justify-between rounded px-3 py-2 text-slate-300">
-        <NavLink to={`${prefix}/projects`} className="text-sm font-medium hover:text-white" onClick={onNavigate}>
+        <NavLink to={`${prefix}/projects`} className="flex items-center gap-3 text-sm font-medium hover:text-white" onClick={onNavigate}>
+          <NavIcon name="projects" />
           Projects
         </NavLink>
         <button onClick={() => setOpen((o) => !o)} aria-label="Toggle projects list" className="text-slate-400 hover:text-white">
@@ -36,7 +38,7 @@ function ProjectsNavList({ onNavigate }: { onNavigate?: () => void }) {
         </button>
       </div>
       {open && (
-        <div className="ml-3 flex flex-col gap-1 border-l border-slate-700 pl-3">
+        <div className="ml-5 flex flex-col gap-1 border-l border-slate-700 pl-4">
           {projects.map((p) => (
             <NavLink
               key={p.id}
@@ -70,26 +72,31 @@ function NavContent({
   onLogout: () => void;
 }) {
   const linkClass = ({ isActive }: { isActive: boolean }) =>
-    `block rounded px-3 py-2 text-sm font-medium ${isActive ? "bg-slate-800 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`;
+    `flex items-center gap-3 rounded px-3 py-2 text-sm font-medium ${isActive ? "bg-slate-800 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`;
 
   return (
     <>
       <nav className="flex flex-1 flex-col gap-1 px-2">
         <NavLink to={`${prefix}/dashboard`} className={linkClass} onClick={onNavigate}>
+          <NavIcon name="dashboard" />
           Dashboard
         </NavLink>
         <ProjectsNavList onNavigate={onNavigate} />
         <NavLink to={`${prefix}/overhead`} className={linkClass} onClick={onNavigate}>
+          <NavIcon name="expenses" />
           {OVERHEAD_LABEL}
         </NavLink>
         <NavLink to={`${prefix}/consulting`} className={linkClass} onClick={onNavigate}>
+          <NavIcon name="hours" />
           {HOURS_LABEL}
         </NavLink>
         <NavLink to={`${prefix}/annual-report`} className={linkClass} onClick={onNavigate}>
+          <NavIcon name="report" />
           Annual Report
         </NavLink>
         {!readOnly && (
           <NavLink to="/profile" className={linkClass} onClick={onNavigate}>
+            <NavIcon name="profile" />
             Profile
           </NavLink>
         )}
@@ -100,13 +107,15 @@ function NavContent({
         <ThemeToggle />
         {!readOnly && isAdmin && (
           <NavLink to="/admin" className={linkClass} onClick={onNavigate}>
+            <NavIcon name="admin" />
             Admin
           </NavLink>
         )}
         <button
           onClick={onLogout}
-          className="w-full rounded px-3 py-2 text-left text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+          className="flex w-full items-center gap-3 rounded px-3 py-2 text-left text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
         >
+          <NavIcon name="logout" />
           Logout
         </button>
       </div>

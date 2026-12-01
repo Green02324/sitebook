@@ -151,6 +151,9 @@ model Transaction {
   costKind    String?
   // Estimate line: the figure is a real contractor quote, not a guess.
   quoted      Boolean         @default(false)
+  // Estimate sub-line: the line it sits under. A line with sub-lines carries no
+  // amount of its own, so ordinary sums over lines stay right.
+  parentLineId String?
   // Actual cost: who was paid, and the estimate line it is a bill for. Actual
   // payment: the line item it was aimed at
   // (its phase and trade are in phaseId / categoryId, labor or material in

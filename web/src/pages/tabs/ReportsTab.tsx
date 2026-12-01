@@ -148,15 +148,15 @@ function PhasedReport() {
                     </span>
                   </div>
                   {x.lines
-                    .filter((l) => l.amountCents || l.spentCents)
+                    .filter((l) => l.totalCents || l.totalSpentCents)
                     .map((l) => (
-                      <div key={l.id} className="mt-1 flex justify-between gap-3 pl-3 text-xs text-slate-600">
+                      <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.parentId ? "pl-7" : "pl-3"}`}>
                         <span className="min-w-0">
                           {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote</span>}
                         </span>
                         <span className="shrink-0">
-                          {formatCents(l.spentCents)} of {formatCents(l.amountCents)}
+                          {formatCents(l.totalSpentCents)} of {formatCents(l.totalCents)}
                         </span>
                       </div>
                     ))}

@@ -20,6 +20,9 @@ export interface LineValues {
 export function LineSheet({
   heading,
   line,
+  parentTitle,
+  startKind,
+  startCents = 0,
   onSave,
   onDelete,
   onClose,
@@ -27,19 +30,24 @@ export function LineSheet({
   heading: string;
   // Absent when adding a new line.
   line?: PlanLine;
+  // Adding a sub-line: the line it goes under, and what to start it with.
+  parentTitle?: string;
+  startKind?: LineKind;
+  startCents?: number;
   onSave: (values: LineValues) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
   const [title, setTitle] = useState(line?.title ?? "");
-  const [kind, setKind] = useState<LineKind>(line?.kind ?? "MATERIAL");
-  const [amount, setAmount] = useState(line?.amountCents ? centsToInputValue(line.amountCents) : "");
+  const [kind, setKind] = useState<LineKind>(line?.kind ?? startKind ?? "MATERIAL");
+  const [amount, setAmount] = useState(line?.amountCents ? centsToInputValue(line.amountCents) : !line && startCents ? centsToInputValue(startCents) : "");
   const [notes, setNotes] = useState(line?.notes ?? "");
   const [quoted, setQuoted] = useState(line?.quoted ?? false);
   const [error, setError] = useState<string | null>(null);
 
   function submit() {
-    const amountCents = amount.trim() === "" ? 0 : parseMoney(amount);
+    // A line with sub-lines keeps no figure of its own.
+    const amountCents = line?.hasSubs || amount.trim() === "" ? 0 : parseMoney(amount);
     if (!title.trim()) return setError("Give the line a name.");
     if (amountCents === null) return setError("Check the amount.");
     onSave({ title: title.trim(), kind, amountCents, notes, quoted });
@@ -49,6 +57,12 @@ export function LineSheet({
   return (
     <Modal title={heading} onClose={onClose}>
       <div className="flex flex-col gap-3">
+        {parentTitle && (
+          <div className="rounded-md bg-slate-100 px-3 py-2 text-xs text-slate-600">
+            Sub-line under <strong>{parentTitle}</strong>.
+            {startCents > 0 && " That line's amount moves here; it will show the total of its sub-lines."}
+          </div>
+        )}
         <label className={label}>
           Line title
           <textarea autoFocus={!line} value={title} onChange={(e) => setTitle(e.target.value)} rows={2} className={field} placeholder="e.g. Framing lumber" />
@@ -64,7 +78,15 @@ export function LineSheet({
           </label>
           <label className={label}>
             Amount
-            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={field} placeholder="0" />
+            <input
+              inputMode="decimal"
+              value={line?.hasSubs ? centsToInputValue(line.totalCents) : amount}
+              disabled={line?.hasSubs}
+              onChange={(e) => setAmount(e.target.value)}
+              className={field}
+              placeholder="0"
+            />
+            {line?.hasSubs && <span className="mt-1 block text-xs font-normal text-slate-500">Total of its sub-lines.</span>}
           </label>
         </div>
         <label className="flex items-center gap-3 text-sm text-slate-700">
@@ -80,7 +102,7 @@ export function LineSheet({
           {onDelete ? (
             <button
               onClick={() => {
-                if (line?.amountCents && !confirm("Delete this line?")) return;
+                if ((line?.amountCents || line?.hasSubs) && !confirm(line?.hasSubs ? "Delete this line and all its sub-lines?" : "Delete this line?")) return;
                 onDelete();
                 onClose();
               }}
