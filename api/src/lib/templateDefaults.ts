@@ -94,6 +94,18 @@ export const DEFAULT_TYPES: { name: string; phases: TemplatePhase[] }[] = [
     }),
   },
   {
+    name: "Finished Basement",
+    phases: pick({
+      "Soft Costs": ["Plans", "Permitting"],
+      "Site Work": ["Demolition", "Dumpsters", "Temp Protection", "Waterproofing", "Drainage", "Sump Pump"],
+      Frame: ["Framing", "Egress Window", "Windows", "Doors"],
+      Roughs: ["Plumbing", "Electrical", "Heating & Cooling", "Audio"],
+      Mids: ["Insulation", "Wallboard", "Plaster", "Primer"],
+      Finish: ["Trim", "Interior Doors", "Hardware", "Interior Paint", "Flooring", "Carpet", "Tile", "Cabinets", "Countertops", "Plumbing", "Electrical", "Light Fixtures", "Heating & Cooling"],
+      "End of Build": ["Cleaning", "Punch List"],
+    }),
+  },
+  {
     name: "Siding",
     phases: pick({
       "Soft Costs": ["Permitting"],

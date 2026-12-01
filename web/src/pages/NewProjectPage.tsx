@@ -33,6 +33,7 @@ const PROJECT_TYPES = [
   "Kitchen Remodel",
   "Bathroom Remodel",
   "Kitchen and Bathroom Remodel",
+  "Finished Basement",
   "Detached ADU",
   "Roofing",
   "Siding",

@@ -104,9 +104,15 @@ router.patch(
   "/by-name",
   ah(async (req, res) => {
     const { typeName, op, phaseName, trade } = req.body as { typeName?: string; op?: string; phaseName?: string; trade?: string };
-    const type = typeName
+    let type = typeName
       ? await prisma.projectType.findUnique({ where: { userId_name: { userId: req.user!.id, name: typeName } } })
       : null;
+    const starter = DEFAULT_TYPES.find((t) => t.name === typeName);
+    if (!type && starter) {
+      type = await prisma.projectType.create({
+        data: { userId: req.user!.id, name: starter.name, structure: starter.phases as unknown as Prisma.InputJsonValue, version: TEMPLATE_VERSION },
+      });
+    }
     if (!type) {
       res.status(404).json({ error: "Template not found" });
       return;
