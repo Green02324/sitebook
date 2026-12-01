@@ -8,7 +8,7 @@ import { useView, withViewParams } from "../../context/ViewContext";
 import { formatCents } from "../../lib/money";
 import { formatDay } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
-import { ownLine } from "../../lib/lines";
+import { lineNumbers, ownLine } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job } from "../../types";
 
@@ -153,7 +153,7 @@ function PhasedReport() {
                     .map((l) => (
                       <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.depth === 2 ? "pl-11" : l.depth === 1 ? "pl-7" : "pl-3"}`}>
                         <span className="min-w-0">
-                          {l.title}
+                          {lineNumbers(x).get(l.id)} {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote In</span>}
                         </span>
                         <span className="shrink-0">

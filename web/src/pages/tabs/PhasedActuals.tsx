@@ -9,7 +9,7 @@ import { Modal } from "../../components/Modal";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import { formatDay, todayLocal } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
-import { ownLine, underAny } from "../../lib/lines";
+import { lineNumbers, ownLine, underAny } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job, JobBill, JobCost, JobPayment, JobPhase, JobTrade } from "../../types";
 
@@ -412,6 +412,7 @@ function TradeBills({
   const used = trade.lines.filter((l) => live.includes(l.id) || underAny(trade.lines, l, live));
   const lines = showAll ? trade.lines : used;
   const hidden = trade.lines.length - used.length;
+  const numbers = lineNumbers(trade);
   const spentOn = (kind: string) => trade.lines.filter((l) => l.kind === kind).reduce((sum, l) => sum + l.spentCents, 0);
   const labor = spentOn("LABOR");
   const material = spentOn("MATERIAL");
@@ -443,6 +444,7 @@ function TradeBills({
             <>
               <div className="flex items-baseline justify-between gap-3">
                 <span className="min-w-0 text-sm text-slate-800">
+                  <span className="mr-1 font-semibold text-slate-500">{numbers.get(line.id)}</span>
                   {line.title}
                   {line.quoted && <span className="ml-2 text-xs font-semibold text-emerald-700">✓ Quote In</span>}
                 </span>
@@ -713,7 +715,10 @@ function PaymentModal({
   const [listOpen, setListOpen] = useState(lineIds.length > 0);
   const [note, setNote] = useState(entry?.note ?? "");
   const phase = job.phases.find((p) => p.id === phaseId);
-  const lines = phase?.trades.flatMap((t) => t.lines.map((l) => ({ ...l, trade: t.name }))) ?? [];
+  const lines = phase?.trades.flatMap((t) => {
+    const numbers = lineNumbers(t);
+    return t.lines.map((l) => ({ ...l, trade: t.name, number: numbers.get(l.id) }));
+  }) ?? [];
   const picked = lines.filter((l) => lineIds.includes(l.id));
   // Ticking a main line covers its sub-lines; count each only once.
   const pickedOwed = lines
@@ -775,6 +780,7 @@ function PaymentModal({
                       onChange={(e) => setLineIds((ids) => (e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id)))}
                     />
                     <span className="min-w-0 flex-1 text-sm text-slate-800">
+                      {l.number ? `${l.number} ` : ""}
                       {l.title}
                       <span className="block text-xs text-slate-500">{l.trade}</span>
                     </span>

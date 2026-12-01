@@ -11,7 +11,7 @@ import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
 import { LineSheet, type LineValues } from "../../components/LineSheet";
 import { phaseLabel } from "../../lib/phase";
-import { ownLine } from "../../lib/lines";
+import { lineNumbers, ownLine } from "../../lib/lines";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { PlanLine, PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
@@ -259,6 +259,7 @@ export function PhasedEstimate() {
                 )}
                 {phase.trades.map((trade) => {
                   const own = ownLine(trade);
+                  const numbers = lineNumbers(trade);
                   // With only its own line (or none), the trade row carries the
                   // figures and anything under it reads as a sub-line.
                   const compact = Boolean(own) || trade.lines.length === 0;
@@ -302,7 +303,10 @@ export function PhasedEstimate() {
                         <div className={ROW}>
                           <div className="flex min-w-0 items-center gap-1">
                             <span className="min-w-0">
-                              <span className="block text-sm text-slate-800">{line.title}</span>
+                              <span className="block text-sm text-slate-800">
+                                <span className="mr-1 font-semibold text-slate-500">{numbers.get(line.id)}</span>
+                                {line.title}
+                              </span>
                               <span className="block text-xs text-slate-500">{KIND_LABELS[line.kind]}</span>
                             </span>
                             {info(line.title, () => setLineFor({ phase, trade, line }))}
