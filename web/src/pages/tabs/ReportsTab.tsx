@@ -7,6 +7,7 @@ import { api, fetchBlob } from "../../api";
 import { useView, withViewParams } from "../../context/ViewContext";
 import { formatCents } from "../../lib/money";
 import { formatDay } from "../../lib/consulting";
+import { phaseLabel } from "../../lib/phase";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job } from "../../types";
 
@@ -61,9 +62,18 @@ function PhasedReport() {
   if (!job) return <div className="text-sm text-slate-500">{error ?? "Loading…"}</div>;
   const t = job.totals;
   // Until the job is finished, money not yet spent isn't money saved.
-  const done = project.status === "COMPLETED";
+  const { review } = job;
+  const done = review.done;
   const left = t.estimateCostCents - t.costCents;
-  const notes = job.phases.flatMap((p) => p.trades.filter((x) => x.notes).map((x) => ({ key: `${p.id}${x.categoryId}`, title: `${p.name} · ${x.name}`, notes: x.notes! })));
+  const notes = job.phases.flatMap((p, n) =>
+    p.trades.flatMap((x) => [
+      ...(x.notes ? [{ key: `${p.id}${x.categoryId}`, title: `${phaseLabel(n, p.name)} · ${x.name}`, notes: x.notes }] : []),
+      ...x.lines.filter((l) => l.notes).map((l) => ({ key: l.id, title: `${phaseLabel(n, p.name)} · ${x.name} · ${l.title}`, notes: l.notes! })),
+    ]),
+  );
+
+  // Only trades someone has measured.
+  const measured = job.phases.flatMap((p, n) => p.trades.filter((x) => x.sqft).map((x) => ({ key: `${p.id}${x.categoryId}`, phase: phaseLabel(n, p.name), ...x })));
 
   return (
     <div className="flex flex-col gap-3">
@@ -88,14 +98,41 @@ function PhasedReport() {
         <Row name="Profit if no more costs" value={signed(t.projectedCents)} strong />
       </div>
 
+      <h2 className="mt-2 text-lg font-semibold text-slate-900">Projected vs actual</h2>
+      <div className={card}>
+        <div className={`${compareColumns} py-2 text-xs font-medium text-slate-500`}>
+          <span>Phase</span>
+          <span className="text-right">Projected</span>
+          <span className="text-right">Actual</span>
+          <span className="text-right">Result</span>
+        </div>
+        {job.phases.map((phase, index) =>
+          phase.estimateCents || phase.costCents ? (
+            <CompareRow key={phase.id} name={phaseLabel(index, phase.name)} estimate={phase.estimateCents} actual={phase.costCents} done={done} />
+          ) : null,
+        )}
+        <CompareRow name="Total" estimate={t.estimateCostCents} actual={t.costCents} done={done} strong />
+        <div className="flex items-center justify-between gap-3 border-t border-slate-200 px-3 py-3">
+          <div>
+            <div className="text-sm font-semibold text-slate-900">
+              {review.actualProfitCents < 0 ? "Total loss" : done ? "Total profit" : "Profit if no more costs"}
+            </div>
+            <div className="text-xs text-slate-500">Planned {formatCents(review.plannedProfitCents)}</div>
+          </div>
+          <span className={`text-xl font-bold ${review.actualProfitCents < 0 ? "text-rose-700" : "text-emerald-700"}`}>
+            {signed(review.actualProfitCents)}
+          </span>
+        </div>
+      </div>
+
       <h2 className="mt-2 text-lg font-semibold text-slate-900">By phase and trade</h2>
-      {job.phases.map((phase) => {
+      {job.phases.map((phase, index) => {
         const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
         if (used.length === 0 && !phase.costCents) return null;
         return (
           <div key={phase.id} className={card}>
             <div className="flex justify-between gap-3 border-b border-slate-100 px-4 py-3">
-              <span className="font-semibold text-slate-900">{phase.name}</span>
+              <span className="font-semibold text-slate-900">{phaseLabel(index, phase.name)}</span>
               <span className="text-sm font-semibold text-slate-900">{formatCents(phase.priceCents)}</span>
             </div>
             {used.map((x) => {
@@ -110,6 +147,19 @@ function PhasedReport() {
                       {diff > 0 ? `Over ${formatCents(diff)}` : done ? `Under ${formatCents(-diff)}` : `${formatCents(-diff)} left`}
                     </span>
                   </div>
+                  {x.lines
+                    .filter((l) => l.amountCents || l.spentCents)
+                    .map((l) => (
+                      <div key={l.id} className="mt-1 flex justify-between gap-3 pl-3 text-xs text-slate-600">
+                        <span className="min-w-0">
+                          {l.title}
+                          {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote</span>}
+                        </span>
+                        <span className="shrink-0">
+                          {formatCents(l.spentCents)} of {formatCents(l.amountCents)}
+                        </span>
+                      </div>
+                    ))}
                 </div>
               );
             })}
@@ -121,6 +171,44 @@ function PhasedReport() {
           </div>
         );
       })}
+
+      {measured.length > 0 && (
+        <>
+          <h2 className="mt-2 text-lg font-semibold text-slate-900">Cost per square foot</h2>
+          <div className={`${card} divide-y divide-slate-100`}>
+            {measured.map((x) => {
+              const area = x.sqft!;
+              const per = (cents: number) => formatCents(Math.round(cents / area));
+              // Roofers and siding crews quote by the "square" (100 sq ft).
+              const bySquare = /roof|siding/i.test(x.name);
+              return (
+                <div key={x.key} className="px-4 py-3">
+                  <div className="flex justify-between gap-3 text-sm font-semibold text-slate-900">
+                    <span>
+                      {x.name} <span className="font-normal text-slate-500">({x.phase})</span>
+                    </span>
+                    <span>{area.toLocaleString()} sq ft</span>
+                  </div>
+                  <div className="mt-1 flex flex-col gap-1 text-sm">
+                    <Row name="Labor per sq ft" value={per(x.laborCostCents)} />
+                    <Row name="Material per sq ft" value={per(x.materialCostCents)} />
+                    <Row name="All costs per sq ft" value={per(x.costCents)} strong />
+                    {bySquare && (
+                      <Row
+                        name="Per square (100 sq ft): labor / material"
+                        value={`${per(x.laborCostCents * 100)} / ${per(x.materialCostCents * 100)}`}
+                      />
+                    )}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    Estimated: labor {per(x.laborEstimateCents)}, material {per(x.materialEstimateCents)} per sq ft
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
 
       <h2 className="mt-2 text-lg font-semibold text-slate-900">Money in and out</h2>
       <div className={`${card} divide-y divide-slate-100 text-sm`}>
@@ -156,6 +244,42 @@ function PhasedReport() {
           </div>
         </>
       )}
+
+      <h2 className="mt-2 text-lg font-semibold text-slate-900">What this job tells you</h2>
+      <div className={`${card} flex flex-col gap-3 p-4 text-sm`}>
+        <p className={`font-semibold ${TONES[review.headline.tone]}`}>{review.headline.text}</p>
+        {review.points.map((point) => (
+          <p key={point.text} className="flex gap-2">
+            <span aria-hidden="true" className={`font-bold ${TONES[point.tone]}`}>
+              {point.tone === "good" ? "✓" : point.tone === "bad" ? "!" : "•"}
+            </span>
+            <span className="text-slate-700">{point.text}</span>
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const compareColumns = "grid grid-cols-[minmax(0,1fr)_4.5rem_4.5rem_5rem] items-center gap-1 px-3 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_9rem]";
+const TONES = { good: "text-emerald-700", bad: "text-rose-700", note: "text-slate-900" };
+
+// Whole dollars, so three money columns fit across a phone.
+const whole = (cents: number) => `$${Math.round(cents / 100).toLocaleString("en-US")}`;
+
+function CompareRow({ name, estimate, actual, done, strong }: { name: string; estimate: number; actual: number; done: boolean; strong?: boolean }) {
+  const diff = estimate - actual;
+  // Green is money saved on a finished job; red is over at any time.
+  const color = diff < 0 ? "text-rose-700" : done && diff > 0 ? "text-emerald-700" : "text-slate-900";
+  return (
+    <div className={`${compareColumns} border-t border-slate-100 py-2 text-xs sm:text-sm ${strong ? "font-semibold" : ""}`}>
+      <span className="text-slate-900">{name}</span>
+      <span className="text-right text-slate-900">{whole(estimate)}</span>
+      <span className="text-right text-slate-900">{whole(actual)}</span>
+      <span className={`text-right font-semibold ${color}`}>
+        {whole(Math.abs(diff))}
+        <span className="block text-xs font-normal">{diff < 0 ? "over" : done ? (diff === 0 ? "on budget" : "under") : "left"}</span>
+      </span>
     </div>
   );
 }

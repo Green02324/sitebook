@@ -101,6 +101,8 @@ model Project {
   // When set, profit is this flat figure instead of profitBps, shared across
   // phases in proportion to their cost.
   profitFixedCents     Int?
+  // Likewise for contingency.
+  contingencyFixedCents Int?
   contingencyBps       Int                @default(0)
   // "AMOUNT" or "PERCENT": how the payment schedule is expressed.
   drawMode             String             @default("AMOUNT")
@@ -147,11 +149,16 @@ model Transaction {
   phaseRef    ProjectPhase?   @relation(fields: [phaseId], references: [id], onDelete: SetNull)
   // "LABOR", "MATERIAL" or "OTHER" on a phased estimate.
   costKind    String?
-  // Actual cost: who was paid. Actual payment: the line item it was aimed at
+  // Estimate line: the figure is a real contractor quote, not a guess.
+  quoted      Boolean         @default(false)
+  // Actual cost: who was paid, and the estimate line it is a bill for. Actual
+  // payment: the line item it was aimed at
   // (its phase and trade are in phaseId / categoryId, labor or material in
   // costKind).
   vendor       String?
   targetItemId String?
+  // Actual payment: estimate lines it was applied to, when specific ones were chosen.
+  targetLineIds String[]  @default([])
   // Manual position within a project's estimate, so line items can be put in
   // construction order. Null until a row has been moved; those sort last and
   // fall back to creation order, so existing data needs no backfill.
@@ -324,6 +331,8 @@ model PhaseTrade {
   sortOrder  Int
   // Private estimating notes (competing quotes and the like).
   notes      String?
+  // Area this trade covers, for cost-per-square-foot on the final report.
+  sqft       Int?
 
   @@unique([phaseId, categoryId])
   @@index([categoryId])

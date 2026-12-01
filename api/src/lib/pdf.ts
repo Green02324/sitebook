@@ -351,6 +351,29 @@ class PdfBuilder {
     }
   }
 
+  // Label plus right-aligned columns; only the last column is coloured.
+  compareRow(label: string, values: string[], color: ReturnType<typeof rgb>, bold = false) {
+    this.ensureSpace();
+    const font = bold ? this.bold : this.font;
+    this.page.drawText(this.safe(label), { x: MARGIN, y: this.y, size: 10, font, color: INK });
+    const edges = [292, 382, 512].map((x) => MARGIN + x);
+    values.forEach((value, i) => {
+      const text = this.safe(value);
+      this.page.drawText(text, { x: edges[i] - font.widthOfTextAtSize(text, 10), y: this.y, size: 10, font, color: i === 2 ? color : INK });
+    });
+    this.y -= 15;
+  }
+
+  // A wrapped paragraph in a chosen colour.
+  remark(text: string, color: ReturnType<typeof rgb>) {
+    for (const line of this.wrap(this.safe(text), PAGE_SIZE[0] - MARGIN * 2, 10)) {
+      this.ensureSpace();
+      this.page.drawText(line, { x: MARGIN, y: this.y, size: 10, font: this.font, color });
+      this.y -= 14;
+    }
+    this.y -= 4;
+  }
+
   rule() {
     this.ensureSpace();
     this.page.drawLine({ start: { x: MARGIN, y: this.y + 4 }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y + 4 }, thickness: 0.5, color: RULE });
@@ -428,9 +451,9 @@ export async function buildEstimatePdf(data: EstimateData): Promise<Uint8Array> 
   b.subheading("Estimated Cost");
   b.table(
     [
-      { label: "Phase", width: 110 },
-      { label: "Category", width: 120 },
-      { label: "Description", width: 175 },
+      { label: "Phase", width: 135 },
+      { label: "Category", width: 105 },
+      { label: "Description", width: 180 },
       { label: "Amount", width: 90, align: "right" },
     ],
     data.debits.map((l) => [l.phase ?? "—", l.categoryName, l.description ?? "", formatCents(l.amountCents)]),
@@ -768,8 +791,9 @@ export interface ClientEstimateData {
   address: string | null;
   summary: string | null;
   generatedAt: string;
-  // Names only — this printout deliberately has no per-line or per-phase money.
-  phases: { name: string; trades: string[] }[];
+  // Names only, plus a price per phase when the contractor chose to show it.
+  // There is never any per-line money here.
+  phases: { number: number; name: string; trades: string[]; priceCents: number | null }[];
   totalCents: number;
 }
 
@@ -794,7 +818,9 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
   b.subheading("Scope of work");
   for (const phase of data.phases) {
     b.gap(4);
-    b.text(phase.name, { size: 11, color: INK });
+    const title = `Phase ${phase.number}: ${phase.name}`;
+    if (phase.priceCents === null) b.text(title, { size: 11, color: INK });
+    else b.row(title, formatCents(phase.priceCents), { bold: true });
     b.paragraph(phase.trades.join(", "));
   }
 
@@ -844,6 +870,35 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   b.row("Profit if no more costs (price less costs)", formatCents(t.projectedCents), { bold: true });
 
   b.gap(8);
+  b.subheading("Projected against actual cost");
+  const GOOD = rgb(0.02, 0.47, 0.27);
+  const BAD = rgb(0.75, 0.07, 0.17);
+  const done = job.review.done;
+  // Money not yet spent on an open job isn't a win, so it stays black.
+  const verdict = (estimate: number, actual: number): [string, ReturnType<typeof rgb>] => {
+    const diff = estimate - actual;
+    if (diff < 0) return [`${formatCents(-diff)} over`, BAD];
+    if (!done) return [`${formatCents(diff)} left`, INK];
+    return diff === 0 ? ["On budget", INK] : [`${formatCents(diff)} under`, GOOD];
+  };
+  b.compareRow("Phase", ["Projected", "Actual", "Difference"], INK, true);
+  for (const [index, phase] of job.phases.entries()) {
+    if (!phase.estimateCents && !phase.costCents) continue;
+    const [text, color] = verdict(phase.estimateCents, phase.costCents);
+    b.compareRow(`Phase ${index + 1}: ${phase.name}`, [formatCents(phase.estimateCents), formatCents(phase.costCents), text], color);
+  }
+  b.rule();
+  const [totalText, totalColor] = verdict(t.estimateCostCents, t.costCents);
+  b.compareRow("Total", [formatCents(t.estimateCostCents), formatCents(t.costCents), totalText], totalColor, true);
+  const profit = job.review.actualProfitCents;
+  b.compareRow(
+    profit < 0 ? "Total loss" : done ? "Total profit" : "Profit if no more costs",
+    [formatCents(job.review.plannedProfitCents), formatCents(profit), profit < 0 ? "LOSS" : done ? "PROFIT" : ""],
+    profit < 0 ? BAD : GOOD,
+    true,
+  );
+
+  b.gap(8);
   b.subheading("By phase and trade");
   const columns = [
     { label: "Phase / trade", width: 162 },
@@ -853,11 +908,11 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     { label: "Price", width: 70, align: "right" as const },
     { label: "Paid", width: 70, align: "right" as const },
   ];
-  for (const phase of job.phases) {
+  for (const [index, phase] of job.phases.entries()) {
     const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
     if (used.length === 0 && !phase.costCents) continue;
     b.gap(4);
-    b.text(phase.name, { size: 11, color: INK });
+    b.text(`Phase ${index + 1}: ${phase.name}`, { size: 11, color: INK });
     const line = (label: string, estimate: number, actual: number, price: number, paid: number) => [
       label,
       formatCents(estimate),
@@ -867,7 +922,13 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
       formatCents(paid),
     ];
     b.table(columns, [
-      ...used.map((x) => line(x.name, x.estimateCents, x.costCents, x.priceCents, x.paidCents)),
+      ...used.flatMap((x) => [
+        line(x.name, x.estimateCents, x.costCents, x.priceCents, x.paidCents),
+        // Each estimate line under its trade, with what has been billed on it.
+        ...x.lines
+          .filter((l) => l.amountCents || l.spentCents)
+          .map((l) => [`   ${l.title}`, formatCents(l.amountCents), formatCents(l.spentCents), formatCents(l.spentCents - l.amountCents), "", ""]),
+      ]),
       line("Phase total", phase.estimateCents, phase.costCents, phase.priceCents, phase.paidCents),
     ]);
     b.row(`${phase.name}: profit if no more costs`, formatCents(phase.projectedCents));
@@ -891,7 +952,41 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     if (detail) b.paragraph(detail);
   }
 
-  const noted = job.phases.flatMap((p) => p.trades.filter((x) => x.notes).map((x) => ({ title: `${p.name} / ${x.name}`, notes: x.notes! })));
+  // What each measured trade actually cost per square foot.
+  const measured = job.phases.flatMap((p) => p.trades.filter((x) => x.sqft));
+  if (measured.length > 0) {
+    b.gap(10);
+    b.subheading("Cost per square foot (actual)");
+    b.table(
+      [
+        { label: "Trade", width: 152 },
+        { label: "Sq ft", width: 60, align: "right" },
+        { label: "Labor/sq ft", width: 100, align: "right" },
+        { label: "Material/sq ft", width: 100, align: "right" },
+        { label: "Total/sq ft", width: 100, align: "right" },
+      ],
+      measured.map((x) => [
+        x.name,
+        x.sqft!.toLocaleString("en-US"),
+        formatCents(Math.round(x.laborCostCents / x.sqft!)),
+        formatCents(Math.round(x.materialCostCents / x.sqft!)),
+        formatCents(Math.round(x.costCents / x.sqft!)),
+      ]),
+    );
+  }
+
+  // Trade notes, then line notes and which figures are real quotes.
+  const noted = job.phases.flatMap((p, n) =>
+    p.trades.flatMap((x) => [
+      ...(x.notes ? [{ title: `Phase ${n + 1}: ${p.name} / ${x.name}`, notes: x.notes }] : []),
+      ...x.lines
+        .filter((l) => l.notes || l.quoted)
+        .map((l) => ({
+          title: `Phase ${n + 1}: ${p.name} / ${x.name} / ${l.title} - ${formatCents(l.amountCents)}`,
+          notes: [l.quoted ? "Contractor quote received" : null, l.notes].filter(Boolean).join(" - "),
+        })),
+    ]),
+  );
   if (noted.length > 0) {
     b.gap(10);
     b.subheading("Estimating notes");
@@ -900,5 +995,11 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
       b.paragraph(n.notes);
     }
   }
+
+  b.gap(12);
+  b.subheading("What this job tells you");
+  const tone = { good: GOOD, bad: BAD, note: INK };
+  b.remark(job.review.headline.text, tone[job.review.headline.tone]);
+  for (const point of job.review.points) b.remark(`- ${point.text}`, tone[point.tone]);
   return b.save();
 }

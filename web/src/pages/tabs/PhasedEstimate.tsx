@@ -1,5 +1,5 @@
-// The estimate for a job set up through the walkthrough: phase by phase, trade
-// by trade, labor and material, with profit and contingency on each phase.
+// The estimate for a job set up through the walkthrough: phases, trades and
+// their line items, with profit and contingency on each phase.
 // Figures save as you leave each box, and every save returns the whole plan.
 
 import { useEffect, useState } from "react";
@@ -9,9 +9,11 @@ import { useView, withViewParams } from "../../context/ViewContext";
 import { TradeAdder } from "../../components/TradeAdder";
 import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
+import { LineSheet, type LineValues } from "../../components/LineSheet";
+import { phaseLabel } from "../../lib/phase";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import type { ProjectDetailContext } from "../ProjectDetail";
-import type { PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
+import type { PlanLine, PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
 
 const card = "rounded-lg border border-slate-200 bg-white";
 const field = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-sm";
@@ -61,6 +63,13 @@ function MoneyInput({ cents, label, onSave }: { cents: number; label: string; on
   );
 }
 
+const KIND_LABELS = { LABOR: "Labor", MATERIAL: "Material", OTHER: "Other" };
+
+function dueLabel(phases: PlanPhase[], phaseId: string | null): string {
+  const index = phases.findIndex((p) => p.id === phaseId);
+  return index < 0 ? "a removed phase" : phaseLabel(index, phases[index].name);
+}
+
 interface TemplateChange {
   op: "addTrade" | "removeTrade" | "addPhase" | "removePhase";
   phaseName: string;
@@ -81,6 +90,23 @@ export function PhasedEstimate() {
   const [newPhase, setNewPhase] = useState("");
   const [sheet, setSheet] = useState<{ phase: PlanPhase; trade: PlanTrade } | null>(null);
   const [editingSchedule, setEditingSchedule] = useState(false);
+  const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine } | null>(null);
+  // Whether the client's copy shows a price per phase; remembered on this device.
+  const [phaseCosts, setPhaseCosts] = useState(() => {
+    try {
+      return localStorage.getItem("sitebook-phase-costs") === "yes";
+    } catch {
+      return false;
+    }
+  });
+  function togglePhaseCosts(next: boolean) {
+    setPhaseCosts(next);
+    try {
+      localStorage.setItem("sitebook-phase-costs", next ? "yes" : "no");
+    } catch {
+      // not remembered, but still applies now
+    }
+  }
 
   useEffect(() => {
     api
@@ -119,7 +145,7 @@ export function PhasedEstimate() {
   async function openClientPdf() {
     const tab = window.open("", "_blank");
     try {
-      const url = URL.createObjectURL(await fetchBlob(withViewParams(`${base}/client-pdf`, view)));
+      const url = URL.createObjectURL(await fetchBlob(withViewParams(`${base}/client-pdf${phaseCosts ? "?phaseCosts=true" : ""}`, view)));
       if (tab) tab.location.href = url;
       else window.location.href = url;
     } catch (e) {
@@ -149,33 +175,46 @@ export function PhasedEstimate() {
     m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
   const payments = [...plan.milestones].sort((a, b) => dueAt(a) - dueAt(b));
 
-  const columns = "grid grid-cols-[minmax(0,1fr)_6rem_6rem] items-center gap-2 px-3 sm:grid-cols-[minmax(0,1fr)_9rem_9rem] sm:px-4";
-
   return (
     <div className="flex flex-col gap-3">
       {/* The number that matters stays on screen while pricing. */}
-      <div className="sticky top-0 z-10 -mx-1 flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
-        <div>
-          <div className="text-xs text-slate-500">Client price</div>
-          <div className="text-xl font-bold text-slate-900">{formatCents(totals.priceCents)}</div>
+      <div className="sticky top-0 z-10 -mx-1 rounded-lg border border-slate-200 bg-white px-4 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-500">Client price</div>
+            <div className="text-xl font-bold text-slate-900">{formatCents(totals.priceCents)}</div>
+          </div>
+          <button onClick={openClientPdf} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
+            Client estimate
+          </button>
         </div>
-        <button onClick={openClientPdf} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
-          Client estimate
-        </button>
+        <label className="mt-1 flex items-center justify-end gap-2 text-xs text-slate-600">
+          <input type="checkbox" className="h-4 w-4" checked={phaseCosts} onChange={(e) => togglePhaseCosts(e.target.checked)} />
+          Show a price for each phase
+        </label>
       </div>
 
       <div className={`${card} p-4`}>
         <div className="grid grid-cols-2 items-start gap-3">
-          <ProfitInput
-            plan={plan}
+          <MarkupInput
+            label="Profit"
+            bps={plan.profitBps}
+            fixedCents={plan.profitFixedCents}
+            effectiveCents={totals.profitCents}
+            totals={totals}
             disabled={readOnly}
-            onSave={(body) => save(() => api.put<ProjectPlan>(`${base}/settings`, body))}
+            onPercent={(profitBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { profitBps }))}
+            onAmount={(profitFixedCents) => save(() => api.put<ProjectPlan>(`${base}/settings`, { profitFixedCents }))}
           />
-          <PercentInput
-            bps={plan.contingencyBps}
+          <MarkupInput
             label="Contingency"
+            bps={plan.contingencyBps}
+            fixedCents={plan.contingencyFixedCents}
+            effectiveCents={totals.contingencyCents}
+            totals={totals}
             disabled={readOnly}
-            onSave={(contingencyBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { contingencyBps }))}
+            onPercent={(contingencyBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { contingencyBps }))}
+            onAmount={(contingencyFixedCents) => save(() => api.put<ProjectPlan>(`${base}/settings`, { contingencyFixedCents }))}
           />
         </div>
         <div className="mt-2 text-xs text-slate-500">
@@ -199,59 +238,76 @@ export function PhasedEstimate() {
               aria-expanded={isOpen}
             >
               <span className="font-semibold text-slate-900">
-                {isOpen ? "▾" : "▸"} {index + 1}. {phase.name}
+                {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
               </span>
               <span className="text-sm font-semibold text-slate-900">{formatCents(phase.priceCents)}</span>
             </button>
 
             {isOpen && (
               <div className="border-t border-slate-100 pb-3">
-                {phase.trades.length > 0 && (
-                  <div className={`${columns} py-1.5 text-xs font-medium text-slate-500`}>
-                    <span>Trade</span>
-                    <span className="text-right">Labor</span>
-                    <span className="text-right">Material</span>
-                  </div>
-                )}
-                {phase.trades.map((trade) => {
-                  const amount = (kind: "LABOR" | "MATERIAL", amountCents: number) =>
-                    save(() => api.put<ProjectPlan>(`${base}/phases/${phase.id}/trades/${trade.categoryId}/amount`, { kind, amountCents }));
-                  const extra = trade.items.reduce((sum, i) => sum + i.amountCents, 0);
-                  return (
-                    <div key={trade.categoryId} className="border-t border-slate-100 py-1.5">
-                      <div className={columns}>
-                        <button disabled={readOnly} onClick={() => setSheet({ phase, trade })} className="min-w-0 py-1 text-left" aria-label={`Edit ${trade.name}`}>
-                          <span className="block text-sm leading-tight text-slate-800 underline decoration-slate-300 underline-offset-4">{trade.name}</span>
-                          {trade.items.length > 0 && (
-                            <span className="block text-xs text-slate-500">
-                              +{trade.items.length} line{trade.items.length > 1 ? "s" : ""} {formatCents(extra)}
-                            </span>
+                {phase.trades.map((trade) => (
+                  <div key={trade.categoryId} className="border-b border-slate-200">
+                    <button
+                      disabled={readOnly}
+                      onClick={() => setSheet({ phase, trade })}
+                      className="flex w-full items-baseline justify-between gap-3 bg-slate-50 px-3 py-2 text-left sm:px-4"
+                      aria-label={`Edit ${trade.name}`}
+                    >
+                      <span className="min-w-0">
+                        <span className="text-sm font-semibold text-slate-900 underline decoration-slate-300 underline-offset-4">{trade.name}</span>
+                        {trade.sqft ? <span className="ml-2 text-xs text-slate-500">{trade.sqft.toLocaleString()} sq ft</span> : null}
+                      </span>
+                      <span className="text-sm font-semibold text-slate-700">{trade.totalCents ? formatCents(trade.totalCents) : ""}</span>
+                    </button>
+                    {trade.notes && <div className="whitespace-pre-line px-3 pt-1 text-xs text-amber-700 sm:px-4">{trade.notes}</div>}
+
+                    {trade.lines.map((line) => {
+                      const update = (body: Partial<LineValues>) => save(() => api.put<ProjectPlan>(`${base}/items/${line.id}`, body));
+                      return (
+                        <div key={line.id} className="border-t border-slate-100 px-3 py-2 sm:px-4">
+                          <div className="flex items-center gap-2">
+                            <button disabled={readOnly} onClick={() => setLineFor({ phase, trade, line })} className="min-w-0 flex-1 text-left">
+                              <span className="block text-sm text-slate-800">{line.title}</span>
+                              <span className="block text-xs text-slate-500">{KIND_LABELS[line.kind]}</span>
+                            </button>
+                            <div className="w-28 shrink-0 text-right">
+                              {readOnly ? (
+                                <span className="text-sm text-slate-700">{formatCents(line.amountCents)}</span>
+                              ) : (
+                                <MoneyInput cents={line.amountCents} label={`${trade.name} ${line.title}`} onSave={(amountCents) => update({ amountCents })} />
+                              )}
+                            </div>
+                          </div>
+                          <label className={`mt-1 flex w-fit items-center gap-2 text-xs ${line.quoted ? "font-semibold text-emerald-700" : "text-slate-500"}`}>
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4"
+                              checked={line.quoted}
+                              disabled={readOnly}
+                              onChange={(e) => update({ quoted: e.target.checked })}
+                            />
+                            Contractor Quote received
+                          </label>
+                          {line.notes && (
+                            <button
+                              disabled={readOnly}
+                              onClick={() => setLineFor({ phase, trade, line })}
+                              className="mt-1 block w-full whitespace-pre-line text-left text-xs text-amber-700"
+                            >
+                              {line.notes}
+                            </button>
                           )}
-                        </button>
-                        {readOnly ? (
-                          <>
-                            <span className="text-right text-sm text-slate-700">{formatCents(trade.laborCents)}</span>
-                            <span className="text-right text-sm text-slate-700">{formatCents(trade.materialCents)}</span>
-                          </>
-                        ) : (
-                          <>
-                            <MoneyInput cents={trade.laborCents} label={`${trade.name} labor`} onSave={(c) => amount("LABOR", c)} />
-                            <MoneyInput cents={trade.materialCents} label={`${trade.name} material`} onSave={(c) => amount("MATERIAL", c)} />
-                          </>
-                        )}
-                      </div>
-                      {trade.notes && (
-                        <button
-                          disabled={readOnly}
-                          onClick={() => setSheet({ phase, trade })}
-                          className="block w-full whitespace-pre-line px-3 pt-1 text-left text-xs text-amber-700 sm:px-4"
-                        >
-                          {trade.notes}
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
+                        </div>
+                      );
+                    })}
+                    {!readOnly && (
+                      <button onClick={() => setLineFor({ phase, trade })} className="px-3 py-2 text-xs font-medium text-indigo-600 sm:px-4">
+                        + Add line to {trade.name}
+                      </button>
+                    )}
+                  </div>
+                ))}
+                {phase.trades.length === 0 && <div className="px-4 py-3 text-sm text-slate-500">No trades in this phase yet.</div>}
 
                 <div className="border-t border-slate-100 px-3 pt-2 text-xs text-slate-500 sm:px-4">
                   Cost {formatCents(phase.linesCents)} · Profit {formatCents(phase.profitCents)} · Contingency {formatCents(phase.contingencyCents)}
@@ -351,7 +407,7 @@ export function PhasedEstimate() {
                   ? "Due on signing"
                   : m.timing === "END"
                     ? "Due at end of job"
-                    : `Due before ${plan.phases.find((p) => p.id === m.phaseId)?.name ?? "a removed phase"}`}
+                    : `Due before ${dueLabel(plan.phases, m.phaseId)}`}
               </span>
             </span>
             <span className="text-right">
@@ -402,11 +458,27 @@ export function PhasedEstimate() {
         </div>
       )}
 
+      {lineFor && (
+        <LineSheet
+          heading={`${lineFor.trade.name} · ${phaseLabel(plan.phases.findIndex((p) => p.id === lineFor.phase.id), lineFor.phase.name)}`}
+          line={lineFor.line}
+          onClose={() => setLineFor(null)}
+          onSave={(values) =>
+            save(() =>
+              lineFor.line
+                ? api.put<ProjectPlan>(`${base}/items/${lineFor.line.id}`, values)
+                : api.post<ProjectPlan>(`${base}/phases/${lineFor.phase.id}/trades/${lineFor.trade.categoryId}/items`, values),
+            )
+          }
+          onDelete={lineFor.line ? () => save(() => api.delete<ProjectPlan>(`${base}/items/${lineFor.line!.id}`)) : undefined}
+        />
+      )}
+
       {sheet && (
         <TradeSheet
           base={base}
           phaseId={sheet.phase.id}
-          phaseName={sheet.phase.name}
+          phaseName={phaseLabel(plan.phases.findIndex((p) => p.id === sheet.phase.id), sheet.phase.name)}
           trade={sheet.trade}
           onClose={() => setSheet(null)}
           onSaved={(next, renamed) => {
@@ -435,35 +507,45 @@ export function PhasedEstimate() {
   );
 }
 
-// Profit as a percentage of cost or as a flat figure, whichever the user finds
-// easier to think in. The other ways of reading it are worked out underneath.
-function ProfitInput({
-  plan,
+// Profit or contingency as a percentage of cost or as a flat figure, whichever
+// is easier to think in. The other ways of reading it are worked out underneath.
+function MarkupInput({
+  label,
+  bps,
+  fixedCents,
+  effectiveCents,
+  totals,
   disabled,
-  onSave,
+  onPercent,
+  onAmount,
 }: {
-  plan: ProjectPlan;
+  label: string;
+  bps: number;
+  fixedCents: number | null;
+  effectiveCents: number;
+  totals: ProjectPlan["totals"];
   disabled: boolean;
-  onSave: (body: { profitBps?: number; profitFixedCents?: number }) => void;
+  onPercent: (bps: number) => void;
+  onAmount: (cents: number) => void;
 }) {
-  const saved = plan.profitFixedCents !== null ? "AMOUNT" : "PERCENT";
+  const saved = fixedCents !== null ? "AMOUNT" : "PERCENT";
   const [mode, setMode] = useState<"PERCENT" | "AMOUNT">(saved);
-  const shown = mode === "PERCENT" ? String(plan.profitBps / 100) : centsToInputValue(plan.profitFixedCents ?? plan.totals.profitCents);
+  const shown = mode === "PERCENT" ? String(bps / 100) : centsToInputValue(fixedCents ?? effectiveCents);
   const [text, setText] = useState(shown);
   useEffect(() => setText(shown), [shown]);
 
-  const { linesCents, priceCents, profitCents } = plan.totals;
-  const pct = (whole: number) => (whole ? `${((profitCents / whole) * 100).toFixed(1)}%` : "—");
+  const { linesCents, priceCents } = totals;
+  const share = (whole: number) => (whole ? `${((effectiveCents / whole) * 100).toFixed(1)}%` : "—");
 
   function commit() {
     if (mode === "PERCENT") {
       const next = Math.round(Number(text) * 100);
       if (!Number.isFinite(next) || next < 0) return setText(shown);
-      if (next !== plan.profitBps || saved !== "PERCENT") onSave({ profitBps: next });
+      if (next !== bps || saved !== "PERCENT") onPercent(next);
     } else {
       const next = parseMoney(text);
       if (next === null) return setText(shown);
-      if (next !== plan.profitFixedCents) onSave({ profitFixedCents: next });
+      if (next !== fixedCents) onAmount(next);
     }
   }
 
@@ -471,21 +553,21 @@ function ProfitInput({
   function choose(next: "PERCENT" | "AMOUNT") {
     if (next === mode || disabled) return;
     setMode(next);
-    if (next === "AMOUNT") onSave({ profitFixedCents: profitCents });
-    else onSave({ profitBps: linesCents ? Math.round((profitCents / linesCents) * 10000) : plan.profitBps });
+    if (next === "AMOUNT") onAmount(effectiveCents);
+    else onPercent(linesCents ? Math.round((effectiveCents / linesCents) * 10000) : bps);
   }
 
   return (
     <div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-slate-700">Profit</span>
-        <span className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label="Set profit by">
+      <div className="flex items-center justify-between gap-1">
+        <span className="text-sm font-medium text-slate-700">{label}</span>
+        <span className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label={`Set ${label.toLowerCase()} by`}>
           {(["PERCENT", "AMOUNT"] as const).map((m) => (
             <button
               key={m}
               onClick={() => choose(m)}
               aria-pressed={mode === m}
-              className={`rounded px-2.5 text-xs font-semibold ${mode === m ? "bg-indigo-600 text-white" : "text-slate-600"}`}
+              className={`rounded px-2 text-xs font-semibold ${mode === m ? "bg-indigo-600 text-white" : "text-slate-600"}`}
             >
               {m === "PERCENT" ? "%" : "$"}
             </button>
@@ -500,39 +582,13 @@ function ProfitInput({
         onFocus={(e) => e.currentTarget.select()}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
         onBlur={commit}
-        aria-label={mode === "PERCENT" ? "Profit percent" : "Profit dollars"}
+        aria-label={`${label} ${mode === "PERCENT" ? "percent" : "dollars"}`}
         className={`${field} mt-1`}
       />
       <div className="mt-1 text-xs text-slate-500">
-        {mode === "PERCENT" ? `= ${formatCents(profitCents)}` : `= ${pct(linesCents)} on cost`}
-        <span className="block">{pct(priceCents)} of the price</span>
+        {mode === "PERCENT" ? `= ${formatCents(effectiveCents)}` : `= ${share(linesCents)} on cost`}
+        <span className="block">{share(priceCents)} of the price</span>
       </div>
     </div>
-  );
-}
-
-function PercentInput({ bps, label, disabled, onSave }: { bps: number; label: string; disabled: boolean; onSave: (bps: number) => void }) {
-  const shown = String(bps / 100);
-  const [text, setText] = useState(shown);
-  useEffect(() => setText(shown), [shown]);
-
-  return (
-    <label className="text-sm font-medium text-slate-700">
-      {label} %
-      <input
-        inputMode="decimal"
-        value={text}
-        disabled={disabled}
-        onChange={(e) => setText(e.target.value)}
-        onFocus={(e) => e.currentTarget.select()}
-        onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        onBlur={() => {
-          const next = Math.round(Number(text) * 100);
-          if (!Number.isFinite(next) || next < 0) return setText(shown);
-          if (next !== bps) onSave(next);
-        }}
-        className={`${field} mt-1`}
-      />
-    </label>
   );
 }

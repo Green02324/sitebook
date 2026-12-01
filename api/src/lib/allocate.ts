@@ -9,8 +9,9 @@
 export interface Bucket {
   phaseId: string;
   categoryId: string;
-  // "LABOR", "MATERIAL", or the id of a named line item.
+  // The id of the estimate line, and whether it is labor, material or other.
   part: string;
+  kind: string;
   priceCents: number;
 }
 
@@ -20,6 +21,8 @@ export interface PaymentTarget {
   phaseId: string | null;
   categoryId: string | null;
   part: string | null;
+  // Specific lines chosen; when present these replace categoryId and part.
+  lineIds?: string[];
 }
 
 export interface Allocation {
@@ -55,11 +58,13 @@ export function allocatePayments(buckets: Bucket[], payments: PaymentTarget[]): 
 
   const all = buckets.map((_, i) => i);
   const matches = (p: PaymentTarget) =>
-    all.filter(
-      (i) =>
-        buckets[i].phaseId === p.phaseId &&
+    all.filter((i) =>
+      p.lineIds?.length
+        ? buckets[i].phaseId === p.phaseId && p.lineIds.includes(buckets[i].part)
+        : buckets[i].phaseId === p.phaseId &&
         (!p.categoryId || buckets[i].categoryId === p.categoryId) &&
-        (!p.part || buckets[i].part === p.part),
+        // "LABOR" / "MATERIAL" mean every such line; otherwise one line.
+        (!p.part || (p.part === "LABOR" || p.part === "MATERIAL" ? buckets[i].kind === p.part : buckets[i].part === p.part)),
     );
 
   for (const p of payments) {

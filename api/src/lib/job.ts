@@ -5,6 +5,7 @@
 import { prisma } from "./prisma";
 import { allocatePayments, shareOut, type Bucket } from "./allocate";
 import { loadPlan } from "../routes/plan";
+import { reviewJob } from "./review";
 
 const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
 
@@ -22,17 +23,15 @@ export async function loadJob(projectId: string) {
   const buckets: Bucket[] = [];
   const partLabel: string[] = [];
   for (const phase of plan.phases) {
-    const parts = phase.trades.flatMap((t) => [
-      { categoryId: t.categoryId, part: "LABOR", label: "Labor", cost: t.laborCents },
-      { categoryId: t.categoryId, part: "MATERIAL", label: "Material", cost: t.materialCents },
-      ...t.items.map((i) => ({ categoryId: t.categoryId, part: i.id, label: i.description ?? "Item", cost: i.amountCents })),
-    ]);
+    const parts = phase.trades.flatMap((t) =>
+      t.lines.map((l) => ({ categoryId: t.categoryId, part: l.id, kind: l.kind, label: l.title, cost: l.amountCents })),
+    );
     const priced = shareOut(
       phase.priceCents,
       parts.map((p) => p.cost),
     );
     parts.forEach((p, i) => {
-      buckets.push({ phaseId: phase.id, categoryId: p.categoryId, part: p.part, priceCents: priced[i] });
+      buckets.push({ phaseId: phase.id, categoryId: p.categoryId, part: p.part, kind: p.kind, priceCents: priced[i] });
       partLabel.push(p.label);
     });
   }
@@ -45,6 +44,7 @@ export async function loadJob(projectId: string) {
       phaseId: p.phaseId,
       categoryId: p.phaseId ? p.categoryId : null,
       part: p.phaseId ? (p.targetItemId ?? p.costKind) : null,
+      lineIds: p.targetLineIds,
     })),
   );
 
@@ -53,17 +53,54 @@ export async function loadJob(projectId: string) {
   const costFor = (keep: (c: (typeof costs)[number]) => boolean) => costs.filter(keep).reduce((s, c) => s + c.amountCents, 0);
   const phaseIds = new Set(plan.phases.map((p) => p.id));
 
+  const bill = (c: (typeof costs)[number]) => ({
+    kind: c.costKind,
+    id: c.id,
+    date: iso(c.date),
+    amountCents: c.amountCents,
+    vendor: c.vendor,
+    note: c.notes ?? c.description,
+  });
+
   const phases = plan.phases.map((phase) => {
     // Costs can be logged against a trade that was never estimated; show it too.
     const listed = new Set(phase.trades.map((t) => t.categoryId));
     const extra = [...new Set(costs.filter((c) => c.phaseId === phase.id && c.categoryId && !listed.has(c.categoryId)).map((c) => c.categoryId!))];
     const trades = [
-      ...phase.trades.map((t) => ({ categoryId: t.categoryId, name: t.name, estimateCents: t.totalCents, notes: t.notes, items: t.items })),
-      ...extra.map((id) => ({ categoryId: id, name: tradeName.get(id) ?? "Trade", estimateCents: 0, notes: null, items: [] })),
+      ...phase.trades.map((t) => ({ categoryId: t.categoryId, name: t.name, estimateCents: t.totalCents, notes: t.notes, sqft: t.sqft, lines: t.lines })),
+      ...extra.map((id) => ({
+        categoryId: id,
+        name: tradeName.get(id) ?? "Trade",
+        estimateCents: 0,
+        notes: null,
+        sqft: null,
+        lines: [] as (typeof phase.trades)[number]["lines"],
+      })),
     ].map((t) => {
       const mine = (b: Bucket) => b.phaseId === phase.id && b.categoryId === t.categoryId;
+      const tradeCosts = costs.filter((c) => c.phaseId === phase.id && c.categoryId === t.categoryId);
+      const lineIds = new Set(t.lines.map((l) => l.id));
+      const spent = (kind: string) => tradeCosts.filter((c) => c.costKind === kind).reduce((s, c) => s + c.amountCents, 0);
+      const estimated = (kind: string) => t.lines.filter((l) => l.kind === kind).reduce((s, l) => s + l.amountCents, 0);
       return {
         ...t,
+        lines: t.lines.map((l) => {
+          const bills = tradeCosts.filter((c) => c.targetItemId === l.id).map(bill);
+          const mineOnly = (b: Bucket) => b.part === l.id;
+          return {
+            ...l,
+            bills,
+            spentCents: bills.reduce((s, x) => s + x.amountCents, 0),
+            priceCents: sumWhere(mineOnly, prices),
+            paidCents: sumWhere(mineOnly, allocation.paid),
+          };
+        }),
+        laborCostCents: spent("LABOR"),
+        materialCostCents: spent("MATERIAL"),
+        laborEstimateCents: estimated("LABOR"),
+        materialEstimateCents: estimated("MATERIAL"),
+        // Bills for something that wasn't a line on the estimate.
+        otherBills: tradeCosts.filter((c) => !c.targetItemId || !lineIds.has(c.targetItemId)).map(bill),
         priceCents: sumWhere(mine, prices),
         paidCents: sumWhere(mine, allocation.paid),
         costCents: costFor((c) => c.phaseId === phase.id && c.categoryId === t.categoryId),
@@ -88,9 +125,11 @@ export async function loadJob(projectId: string) {
     };
   });
 
-  const phaseName = new Map(plan.phases.map((p) => [p.id, p.name]));
+  const phaseName = new Map(plan.phases.map((p, i) => [p.id, `Phase ${i + 1}: ${p.name}`]));
   const where = (phaseId: string | null, categoryId: string | null, fallbackPhase: string | null) =>
     [phaseId ? phaseName.get(phaseId) : fallbackPhase, categoryId ? tradeName.get(categoryId) : null].filter(Boolean).join(" · ");
+
+  const lineTitle = new Map(plan.phases.flatMap((p) => p.trades.flatMap((t) => t.lines.map((l) => [l.id, l.title] as const))));
 
   const totalCost = costs.reduce((s, c) => s + c.amountCents, 0);
   const received = payments.reduce((s, p) => s + p.amountCents, 0);
@@ -108,13 +147,17 @@ export async function loadJob(projectId: string) {
         id: m.id,
         label: m.label,
         dueWhen:
-          m.timing === "SIGNING" ? "On signing" : m.timing === "END" ? "End of job" : `Before ${phaseName.get(m.phaseId ?? "") ?? "a removed phase"}`,
+          m.timing === "SIGNING"
+            ? "On signing"
+            : m.timing === "END"
+              ? "End of job"
+              : `Before ${phaseName.get(m.phaseId ?? "") ?? "a removed phase"}`,
         dueCents: m.dueCents,
         receivedCents: got,
       };
     });
 
-  return {
+  const result = {
     schedule,
     totals: {
       estimateCostCents: plan.totals.linesCents,
@@ -136,7 +179,8 @@ export async function loadJob(projectId: string) {
       amountCents: c.amountCents,
       phaseId: c.phaseId,
       categoryId: c.categoryId,
-      appliedTo: where(c.phaseId, c.categoryId, c.phase) || "Not assigned",
+      lineId: c.targetItemId && lineTitle.has(c.targetItemId) ? c.targetItemId : null,
+      appliedTo: [where(c.phaseId, c.categoryId, c.phase), lineTitle.get(c.targetItemId ?? "")].filter(Boolean).join(" · ") || "Not assigned",
       kind: c.costKind,
       vendor: c.vendor,
       note: c.notes ?? c.description,
@@ -149,9 +193,14 @@ export async function loadJob(projectId: string) {
         split.set(name, (split.get(name) ?? 0) + a.cents);
       }
       const target = p.targetItemId ?? p.costKind;
-      const targetLabel = target
-        ? partLabel[buckets.findIndex((b) => b.phaseId === p.phaseId && b.categoryId === p.categoryId && b.part === target)]
-        : null;
+      const targetLabel =
+        target === "LABOR"
+          ? "Labor"
+          : target === "MATERIAL"
+            ? "Material"
+            : target
+              ? partLabel[buckets.findIndex((b) => b.part === target)]
+              : null;
       return {
         id: p.id,
         date: iso(p.date),
@@ -159,10 +208,18 @@ export async function loadJob(projectId: string) {
         phaseId: p.phaseId,
         categoryId: p.categoryId,
         part: target,
+        lineIds: p.targetLineIds ?? [],
         note: p.notes,
-        aimedAt: p.phaseId ? [where(p.phaseId, p.categoryId, p.phase), targetLabel].filter(Boolean).join(" · ") : null,
+        aimedAt: p.phaseId
+          ? [where(p.phaseId, p.categoryId, p.phase), p.targetLineIds?.length ? p.targetLineIds.map((id) => lineTitle.get(id) ?? "a removed line").join(", ") : targetLabel]
+              .filter(Boolean)
+              .join(" · ")
+          : null,
         split: [...split].map(([name, cents]) => ({ name, cents })),
       };
     }),
   };
+
+  const labelled = result.phases.map((p, i) => ({ ...p, name: `Phase ${i + 1}: ${p.name}` }));
+  return { ...result, review: reviewJob({ done: plan.status === "COMPLETED", totals: result.totals, phases: labelled }) };
 }

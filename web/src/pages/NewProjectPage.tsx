@@ -1,16 +1,12 @@
-// The new-job walkthrough: type → phases and trades → customer → payments.
-// Nothing is saved until the last button, so backing around is free.
+// The new-job walkthrough: project info → project type → the planned estimate →
+// payments. Nothing is saved until the last button, so backing around is free.
 
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { BackLink } from "../components/BackLink";
-import { TradeAdder } from "../components/TradeAdder";
-import type { Project, TemplatePhase, TemplatesResponse } from "../types";
-
-interface PhaseChoice extends TemplatePhase {
-  on: boolean;
-}
+import { phaseLabel } from "../lib/phase";
+import type { OutlinePhase, Project, TemplatesResponse } from "../types";
 
 interface Contact {
   name: string;
@@ -25,63 +21,51 @@ interface MilestoneDraft {
   percent?: string;
 }
 
-const STEPS = ["Project type", "Phases & trades", "Customer", "Payments"];
+interface Outline {
+  source: "ai" | "standard";
+  notice?: string;
+  phases: OutlinePhase[];
+}
+
+const STEPS = ["Project info", "Project type", "Review estimate", "Payments"];
+const PROJECT_TYPES = [
+  "Addition",
+  "Kitchen Remodel",
+  "Bathroom Remodel",
+  "Kitchen and Bathroom Remodel",
+  "Detached ADU",
+  "Roofing",
+  "Siding",
+  "Window Replacement",
+];
+// Which of the saved starter templates each type draws on.
+const TEMPLATES_FOR: Record<string, string[]> = {
+  "Kitchen and Bathroom Remodel": ["Kitchen Remodel", "Bathroom Remodel"],
+  "Window Replacement": ["Replacement Windows"],
+};
+const OTHER = "__other__";
+
 const inputClass = "mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm";
 const labelClass = "text-sm font-medium text-slate-700";
 const card = "rounded-lg border border-slate-200 bg-white p-4";
 
-// The phases to offer for the chosen types: the templates' phases ticked, and
-// the rest of the standard list available but unticked.
-function buildChoices(templates: TemplatesResponse, selected: string[]): PhaseChoice[] {
-  const ticked = new Map<string, string[]>();
-  for (const type of templates.types.filter((t) => selected.includes(t.name))) {
-    for (const phase of type.phases) {
-      const trades = ticked.get(phase.name) ?? [];
-      ticked.set(phase.name, [...trades, ...phase.trades.filter((t) => !trades.includes(t))]);
-    }
-  }
-  const choices: PhaseChoice[] = templates.standardPhases.map((p) => ({
-    name: p.name,
-    trades: ticked.get(p.name) ?? p.trades,
-    on: ticked.has(p.name),
-  }));
-  for (const [name, trades] of ticked) {
-    if (!choices.some((c) => c.name === name)) choices.push({ name, trades, on: true });
-  }
-  return choices;
-}
+const tradeKey = (phase: string, trade: string) => `${phase}|${trade}`;
 
-function defaultMilestones(phases: PhaseChoice[]): MilestoneDraft[] {
-  const names = phases.filter((p) => p.on).map((p) => p.name);
+function defaultMilestones(names: string[]): MilestoneDraft[] {
   const list: MilestoneDraft[] = [{ label: "Deposit", timing: "SIGNING", phaseName: "" }];
   // Draws before the second phase (so the deposit only funds the first) and
   // before Finish.
-  for (const name of new Set([names[1], names.includes("Finish") ? "Finish" : undefined])) {
-    if (name) list.push({ label: `Draw before ${name}`, timing: "BEFORE_PHASE", phaseName: name });
-  }
+  const draws = [...new Set([names[1], names.includes("Finish") ? "Finish" : undefined])].filter((n): n is string => Boolean(n));
+  draws.forEach((name, i) => list.push({ label: `Draw ${i + 1}`, timing: "BEFORE_PHASE", phaseName: name }));
   list.push({ label: "Final payment", timing: "END", phaseName: "" });
   return list;
 }
 
 export function NewProjectPage() {
   const navigate = useNavigate();
-  const [templates, setTemplates] = useState<TemplatesResponse | null>(null);
   const [step, setStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-
-  const [selected, setSelected] = useState<string[]>([]);
-  const [newType, setNewType] = useState("");
-  const [phases, setPhases] = useState<PhaseChoice[]>([]);
-  // Which type selection `phases` was built from, so going back and forth
-  // doesn't throw away edits unless the selection actually changed.
-  const [builtFor, setBuiltFor] = useState<string | null>(null);
-  const [customPhase, setCustomPhase] = useState("");
-  // The one phase whose trades are open for editing.
-  const [editingPhase, setEditingPhase] = useState<string | null>(null);
-  const [managing, setManaging] = useState(false);
-  const [edited, setEdited] = useState(false);
-  const [saveTemplate, setSaveTemplate] = useState(false);
 
   const [name, setName] = useState("");
   const [jobNumber, setJobNumber] = useState("");
@@ -91,63 +75,93 @@ export function NewProjectPage() {
   const [startDate, setStartDate] = useState("");
   const [targetDate, setTargetDate] = useState("");
 
+  const [savedTypes, setSavedTypes] = useState<string[]>([]);
+  const [type, setType] = useState("");
+  const [otherType, setOtherType] = useState("");
+  const [details, setDetails] = useState("");
+
+  const [outline, setOutline] = useState<Outline | null>(null);
+  // What the outline was planned from, so Back and Next don't re-plan.
+  const [plannedFor, setPlannedFor] = useState("");
+  const [planning, setPlanning] = useState(false);
+  const [excluded, setExcluded] = useState<Set<string>>(new Set());
+
   const [milestones, setMilestones] = useState<MilestoneDraft[]>([]);
   const [byPercent, setByPercent] = useState(false);
 
   useEffect(() => {
-    api.get<TemplatesResponse>("/templates").then(setTemplates).catch((e) => setError((e as Error).message));
     api.get<{ jobNumber: string }>("/projects/next-job-number").then((r) => setJobNumber(r.jobNumber)).catch(() => {});
+    // The user's own templates show up as extra project types.
+    api
+      .get<TemplatesResponse>("/templates")
+      .then((t) => {
+        const builtIn = new Set([...PROJECT_TYPES, "Replacement Windows"]);
+        setSavedTypes(t.types.map((x) => x.name).filter((n) => !builtIn.has(n)));
+      })
+      .catch(() => {});
   }, []);
 
-  const typeNames = [...selected, ...(newType.trim() ? [newType.trim()] : [])];
-  const chosen = phases.filter((p) => p.on);
+  const typeName = type === OTHER ? otherType.trim() : type;
+  const templateNames = type === OTHER ? [] : (TEMPLATES_FOR[type] ?? [type]);
+
+  // What will actually be created: everything planned that wasn't unticked.
+  const chosen: OutlinePhase[] = (outline?.phases ?? [])
+    .map((p) => ({ name: p.name, trades: p.trades.filter((t) => !excluded.has(tradeKey(p.name, t.name))) }))
+    .filter((p) => p.trades.length > 0);
+
   const percentTotal = milestones.reduce((s, m) => s + Math.round((Number(m.percent) || 0) * 100), 0);
   const percentOk = !byPercent || milestones.length === 0 || percentTotal === 10000;
-  // Saving back to a template is only unambiguous when there's exactly one.
-  const templateTarget = typeNames.length === 1 ? typeNames[0] : null;
-  const isNewType = Boolean(newType.trim()) && typeNames.length === 1;
 
-  function toggleType(typeName: string) {
-    setSelected((s) => (s.includes(typeName) ? s.filter((t) => t !== typeName) : [...s, typeName]));
-  }
-
-  function updatePhase(index: number, patch: Partial<PhaseChoice>) {
-    setPhases((list) => list.map((p, i) => (i === index ? { ...p, ...patch } : p)));
-    setEdited(true);
+  async function plan() {
+    setPlanning(true);
+    setError(null);
+    try {
+      const result = await api.post<Outline>("/estimate-outline", {
+        projectType: typeName,
+        templateNames,
+        details: [summary, details].filter((x) => x.trim()).join("\n\n"),
+      });
+      setOutline(result);
+      setExcluded(new Set());
+      setPlannedFor(`${typeName}|${summary}|${details}`);
+      setMilestones([]);
+    } catch (e) {
+      setOutline(null);
+      setError((e as Error).message);
+    } finally {
+      setPlanning(false);
+    }
   }
 
   function next() {
     setError(null);
-    if (step === 0) {
-      if (typeNames.length === 0) return setError("Pick a project type, or type a new one.");
-      const key = typeNames.join("|");
-      if (builtFor !== key && templates) {
-        setPhases(buildChoices(templates, selected));
-        setBuiltFor(key);
-        setEdited(false);
-        setSaveTemplate(isNewType);
+    if (step === 0 && !name.trim()) return setError("Give the project a name.");
+    if (step === 1) {
+      if (!typeName) return setError("Choose a project type.");
+      if (!outline || plannedFor !== `${typeName}|${summary}|${details}`) plan();
+    }
+    if (step === 2) {
+      if (chosen.length === 0) return setError("Keep at least one trade.");
+      // Re-suggest if a phase a payment was waiting on has been unticked.
+      const names = chosen.map((p) => p.name);
+      if (milestones.length === 0 || milestones.some((m) => m.timing === "BEFORE_PHASE" && !names.includes(m.phaseName))) {
+        setMilestones(defaultMilestones(names));
       }
     }
-    if (step === 1 && chosen.length === 0) return setError("Tick at least one phase.");
-    if (step === 2) {
-      if (!name.trim()) return setError("Give the job a name.");
-      if (milestones.length === 0) setMilestones(defaultMilestones(phases));
-    }
     setStep((s) => s + 1);
-    window.scrollTo(0, 0);
+    document.querySelector("main")?.scrollTo(0, 0);
   }
 
   async function create() {
     setError(null);
     setSaving(true);
-    const phasePayload = chosen.map((p) => ({ name: p.name, trades: p.trades }));
     const [first, ...others] = contacts;
     try {
       const project = await api.post<Project>("/projects/phased", {
         name,
         jobNumber,
-        typeNames,
-        phases: phasePayload,
+        typeNames: templateNames,
+        phases: chosen,
         address,
         description: summary,
         clientName: first?.name,
@@ -164,10 +178,6 @@ export function NewProjectPage() {
           percentBps: byPercent ? Math.round((Number(m.percent) || 0) * 100) : null,
         })),
       });
-      if (saveTemplate && templateTarget) {
-        // The job exists either way, so a template hiccup shouldn't strand the user here.
-        await api.post("/templates", { name: templateTarget, phases: phasePayload }).catch(() => {});
-      }
       navigate(`/projects/${project.id}/estimate`);
     } catch (e) {
       setError((e as Error).message);
@@ -175,16 +185,16 @@ export function NewProjectPage() {
     }
   }
 
-  async function deleteType(id: string, typeName: string) {
-    if (!confirm(`Delete the "${typeName}" template? Jobs already created from it are not affected.`)) return;
-    await api.delete(`/templates/${id}`);
-    setSelected((s) => s.filter((t) => t !== typeName));
-    setTemplates(await api.get<TemplatesResponse>("/templates"));
+  function toggle(keys: string[], include: boolean) {
+    setExcluded((current) => {
+      const next = new Set(current);
+      for (const key of keys) {
+        if (include) next.delete(key);
+        else next.add(key);
+      }
+      return next;
+    });
   }
-
-  if (!templates) return <div className="text-sm text-slate-500">{error ?? "Loading…"}</div>;
-
-  const library = templates.trades;
 
   return (
     <div className="mx-auto flex max-w-2xl flex-col gap-4">
@@ -204,108 +214,10 @@ export function NewProjectPage() {
       </div>
 
       {step === 0 && (
-        <div className={card}>
-          <div className="mb-2 text-sm text-slate-600">Pick one, or more than one to combine them (kitchen and bathroom).</div>
-          <div className="flex flex-col divide-y divide-slate-100">
-            {templates.types.map((t) => (
-              <div key={t.id} className="flex items-center justify-between gap-2 py-2">
-                <label className="flex flex-1 items-center gap-3 text-sm text-slate-800">
-                  <input type="checkbox" className="h-5 w-5 shrink-0" checked={selected.includes(t.name)} onChange={() => toggleType(t.name)} />
-                  {t.name}
-                </label>
-                {managing && (
-                  <button onClick={() => deleteType(t.id, t.name)} className="px-2 text-xs font-medium text-rose-600">
-                    Delete
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          <button onClick={() => setManaging((m) => !m)} className="mt-2 text-xs text-slate-500">
-            {managing ? "Done" : "Remove a template…"}
-          </button>
-          <label className={`${labelClass} mt-3 block`}>
-            Not listed? Add a new type
-            <input value={newType} onChange={(e) => setNewType(e.target.value)} className={inputClass} placeholder="e.g. Garage conversion" />
-          </label>
-        </div>
-      )}
-
-      {step === 1 && (
-        <>
-          <div className="text-sm text-slate-600">Untick what this job doesn't need. Tap a phase's trades to change them.</div>
-          <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white">
-            {phases.map((p, i) => {
-              const editing = editingPhase === p.name && p.on;
-              return (
-                <div key={p.name} className="px-4 py-3">
-                  <div className="flex items-start gap-3">
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 h-5 w-5 shrink-0"
-                      checked={p.on}
-                      onChange={() => updatePhase(i, { on: !p.on })}
-                      aria-label={p.name}
-                    />
-                    <button
-                      className="min-w-0 flex-1 text-left"
-                      onClick={() => {
-                        if (!p.on) return updatePhase(i, { on: true });
-                        setEditingPhase(editing ? null : p.name);
-                      }}
-                      aria-expanded={editing}
-                    >
-                      <span className={`flex justify-between gap-2 text-sm font-medium ${p.on ? "text-slate-900" : "text-slate-500"}`}>
-                        {p.name}
-                        {p.on && <span className="shrink-0 text-xs text-indigo-600">{editing ? "Done" : "Edit"}</span>}
-                      </span>
-                      {!editing && <span className="block text-xs text-slate-500">{p.trades.join(", ") || "No trades yet"}</span>}
-                    </button>
-                  </div>
-                  {editing && (
-                    <div className="mt-2 pl-8">
-                      <div className="mb-2 flex flex-wrap gap-2">
-                        {p.trades.map((t) => (
-                          <button
-                            key={t}
-                            onClick={() => updatePhase(i, { trades: p.trades.filter((x) => x !== t) })}
-                            className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-sm text-slate-700"
-                            aria-label={`Remove ${t} from ${p.name}`}
-                          >
-                            {t} <span className="text-slate-500">✕</span>
-                          </button>
-                        ))}
-                      </div>
-                      <TradeAdder library={library} existing={p.trades} onAdd={(t) => updatePhase(i, { trades: [...p.trades, t] })} />
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <form
-            className="flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const phaseName = customPhase.trim();
-              if (!phaseName || phases.some((p) => p.name.toLowerCase() === phaseName.toLowerCase())) return;
-              setPhases((list) => [...list, { name: phaseName, trades: [], on: true }]);
-              setEditingPhase(phaseName);
-              setCustomPhase("");
-              setEdited(true);
-            }}
-          >
-            <input value={customPhase} onChange={(e) => setCustomPhase(e.target.value)} className={`${inputClass} mt-0 flex-1`} placeholder="Add another phase" />
-            <button className="rounded-md border border-slate-300 px-3 text-sm font-medium text-slate-700">Add</button>
-          </form>
-        </>
-      )}
-
-      {step === 2 && (
         <div className={`${card} flex flex-col gap-3`}>
           <label className={labelClass}>
-            Job name
-            <input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="e.g. Smith Addition" />
+            Project name (required)
+            <input autoFocus value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="e.g. Smith Addition" />
           </label>
           <label className={labelClass}>
             Job number
@@ -339,7 +251,7 @@ export function NewProjectPage() {
           <label className={labelClass}>
             Project summary
             <textarea value={summary} onChange={(e) => setSummary(e.target.value)} rows={4} className={inputClass} />
-            <span className="mt-1 block text-xs font-normal text-slate-500">This prints on the client's estimate.</span>
+            <span className="mt-1 block text-xs font-normal text-slate-500">Prints on the client's estimate, and is used to plan the job.</span>
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className={labelClass}>
@@ -353,6 +265,82 @@ export function NewProjectPage() {
           </div>
         </div>
       )}
+
+      {step === 1 && (
+        <div className={card}>
+          <div className="flex flex-col divide-y divide-slate-100">
+            {[...PROJECT_TYPES, ...savedTypes, OTHER].map((t) => (
+              <label key={t} className="flex items-center gap-3 py-2.5 text-sm text-slate-800">
+                <input type="radio" name="type" className="h-5 w-5 shrink-0" checked={type === t} onChange={() => setType(t)} />
+                {t === OTHER ? "Something else" : t}
+              </label>
+            ))}
+          </div>
+          {type === OTHER && (
+            <input value={otherType} onChange={(e) => setOtherType(e.target.value)} className={inputClass} placeholder="e.g. Garage conversion" aria-label="Project type" />
+          )}
+          <label className={`${labelClass} mt-3 block`}>
+            Anything the planner should know? (optional)
+            <textarea
+              value={details}
+              onChange={(e) => setDetails(e.target.value)}
+              rows={4}
+              className={inputClass}
+              placeholder="e.g. 556 sq ft one-story addition on a crawl space, full bath, 8 windows, deck extension"
+            />
+            <span className="mt-1 block text-xs font-normal text-slate-500">
+              More detail gives a better plan. Leave out client names: this text and the summary may be sent to the AI service.
+            </span>
+          </label>
+        </div>
+      )}
+
+      {step === 2 &&
+        (planning ? (
+          <div className={`${card} text-center text-sm text-slate-600`} role="status">
+            <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-indigo-600" />
+            Planning your {typeName.toLowerCase()}. This can take up to a minute.
+          </div>
+        ) : outline ? (
+          <>
+            {outline.notice && <div className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">{outline.notice}</div>}
+            <div className="flex items-center justify-between gap-3 text-sm text-slate-600">
+              <span>Untick anything this job doesn't need. You can rename and price lines next.</span>
+              <button onClick={plan} className="shrink-0 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">
+                Plan again
+              </button>
+            </div>
+            {outline.phases.map((p) => {
+              const keys = p.trades.map((t) => tradeKey(p.name, t.name));
+              const on = keys.some((k) => !excluded.has(k));
+              const position = chosen.findIndex((c) => c.name === p.name);
+              return (
+                <div key={p.name} className="rounded-lg border border-slate-200 bg-white">
+                  <label className="flex items-center gap-3 bg-slate-50 px-4 py-2.5 font-semibold text-slate-900">
+                    <input type="checkbox" className="h-5 w-5 shrink-0" checked={on} onChange={() => toggle(keys, !on)} />
+                    {on ? phaseLabel(position, p.name) : <span className="text-slate-500">{p.name} (left out)</span>}
+                  </label>
+                  {p.trades.map((t) => {
+                    const key = tradeKey(p.name, t.name);
+                    return (
+                      <label key={t.name} className="flex items-start gap-3 border-t border-slate-100 px-4 py-2">
+                        <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={!excluded.has(key)} onChange={() => toggle([key], excluded.has(key))} />
+                        <span className="min-w-0 text-sm text-slate-800">
+                          {t.name}
+                          <span className="block text-xs text-slate-500">{t.lines.map((l) => l.title).join(" · ")}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <button onClick={plan} className="rounded-md border border-slate-300 px-4 py-3 text-sm font-medium text-slate-700">
+            Try planning again
+          </button>
+        ))}
 
       {step === 3 && (
         <>
@@ -393,9 +381,9 @@ export function NewProjectPage() {
                   aria-label="When it is due"
                 >
                   <option value="SIGNING">Due on signing</option>
-                  {chosen.map((p) => (
+                  {chosen.map((p, n) => (
                     <option key={p.name} value={`P:${p.name}`}>
-                      Due before {p.name}
+                      Due before {phaseLabel(n, p.name)}
                     </option>
                   ))}
                   <option value="END">Due at end of job</option>
@@ -417,14 +405,6 @@ export function NewProjectPage() {
               Total {percentTotal / 100}%{!percentOk && " — must add up to 100%"}
             </div>
           )}
-          {templateTarget && (edited || isNewType) && (
-            <label className={`${card} flex items-start gap-3 text-sm text-slate-700`}>
-              <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={saveTemplate} onChange={(e) => setSaveTemplate(e.target.checked)} />
-              <span>
-                {isNewType ? `Save these phases and trades as a "${templateTarget}" template` : `Update the "${templateTarget}" template with these phases and trades`}
-              </span>
-            </label>
-          )}
         </>
       )}
 
@@ -436,14 +416,18 @@ export function NewProjectPage() {
             setError(null);
             setStep((s) => s - 1);
           }}
-          disabled={step === 0}
+          disabled={step === 0 || planning}
           className="rounded-md border border-slate-300 px-5 py-2.5 text-sm font-medium text-slate-700 disabled:opacity-40"
         >
           Back
         </button>
         {step < STEPS.length - 1 ? (
-          <button onClick={next} className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white">
-            Next
+          <button
+            onClick={next}
+            disabled={step === 2 && (planning || !outline)}
+            className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-40"
+          >
+            {step === 1 ? "Plan estimate" : "Next"}
           </button>
         ) : (
           <button onClick={create} disabled={saving || !percentOk} className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-50">

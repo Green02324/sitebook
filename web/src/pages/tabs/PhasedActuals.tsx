@@ -8,8 +8,9 @@ import { useView, withViewParams } from "../../context/ViewContext";
 import { Modal } from "../../components/Modal";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import { formatDay, todayLocal } from "../../lib/consulting";
+import { phaseLabel } from "../../lib/phase";
 import type { ProjectDetailContext } from "../ProjectDetail";
-import type { Job, JobCost, JobPayment, JobPhase } from "../../types";
+import type { Job, JobBill, JobCost, JobPayment, JobPhase, JobTrade } from "../../types";
 
 const card = "rounded-lg border border-slate-200 bg-white";
 const field = "mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm";
@@ -22,6 +23,16 @@ const tone = (cents: number) => (cents < 0 ? "text-rose-700" : "text-emerald-700
 interface Preset {
   phaseId?: string;
   categoryId?: string;
+  lineId?: string;
+}
+
+// The lines a saved payment was aimed at, including older ones aimed at a
+// whole trade or one part of it.
+function chosenLines(phase: JobPhase | undefined, from: { lineIds?: string[]; categoryId?: string | null; part?: string | null }): string[] {
+  if (from.lineIds?.length) return from.lineIds;
+  const trade = phase?.trades.find((t) => t.categoryId === from.categoryId);
+  if (!trade) return [];
+  return trade.lines.filter((l) => !from.part || l.kind === from.part || l.id === from.part).map((l) => l.id);
 }
 
 export function PhasedActuals() {
@@ -89,7 +100,7 @@ export function PhasedActuals() {
             <button onClick={() => setOpen((o) => ({ ...o, [phase.id]: !isOpen }))} className="block w-full px-4 py-3 text-left" aria-expanded={isOpen}>
               <span className="flex items-center justify-between gap-3">
                 <span className="font-semibold text-slate-900">
-                  {isOpen ? "▾" : "▸"} {index + 1}. {phase.name}
+                  {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
                 </span>
                 <span className={`shrink-0 text-right text-sm font-semibold ${tone(phase.cashCents)}`}>
                   {signed(phase.cashCents)}
@@ -113,6 +124,10 @@ export function PhasedActuals() {
                 readOnly={readOnly}
                 onCost={(categoryId) => setCost({ preset: { phaseId: phase.id, categoryId } })}
                 onPay={(categoryId) => setPayment({ preset: { phaseId: phase.id, categoryId } })}
+                onEditBill={(bill) => setCost({ entry: job.costs.find((c) => c.id === bill.id) })}
+                onQuickBill={async (lineId, amountCents, vendor) =>
+                  setJob(await api.post<Job>(`${base}/costs`, { lineId, amountCents, vendor, date: todayLocal() }))
+                }
               />
             )}
           </div>
@@ -238,50 +253,30 @@ function PhaseDetail({
   readOnly,
   onCost,
   onPay,
+  onEditBill,
+  onQuickBill,
 }: {
   phase: JobPhase;
   readOnly: boolean;
   onCost: (categoryId?: string) => void;
   onPay: (categoryId?: string) => void;
+  onEditBill: (bill: JobBill) => void;
+  onQuickBill: (lineId: string, amountCents: number, vendor: string) => Promise<void>;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
-  const columns = "grid grid-cols-[minmax(0,1fr)_4.75rem_4.75rem_4.75rem] gap-2 px-4 sm:grid-cols-[minmax(0,1fr)_8rem_8rem_8rem]";
-  // Rounded to whole dollars here so three figures fit across a phone.
-  const short = (cents: number) => (cents ? `$${Math.round(cents / 100).toLocaleString("en-US")}` : "—");
-
   return (
     <div className="border-t border-slate-100 pb-3">
-      <div className={`${columns} py-1.5 text-xs font-medium text-slate-500`}>
-        <span>Trade</span>
-        <span className="text-right">Est. cost</span>
-        <span className="text-right">Spent</span>
-        <span className="text-right">Paid in</span>
-      </div>
       {phase.trades.map((trade) => (
-        <div key={trade.categoryId} className="border-t border-slate-100 py-1.5">
-          <button
-            disabled={readOnly}
-            onClick={() => setPicked(picked === trade.categoryId ? null : trade.categoryId)}
-            className={`${columns} w-full text-left text-sm`}
-          >
-            <span className="text-slate-800">{trade.name}</span>
-            <span className="text-right text-slate-500">{short(trade.estimateCents)}</span>
-            <span className={`text-right ${trade.costCents > trade.estimateCents ? "font-semibold text-rose-700" : "text-slate-700"}`}>{short(trade.costCents)}</span>
-            <span className="text-right text-emerald-700">{short(trade.paidCents)}</span>
-          </button>
-          {picked === trade.categoryId && (
-            <div className="flex justify-end gap-2 px-4 pt-1.5">
-              <button onClick={() => onCost(trade.categoryId)} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">
-                Add cost
-              </button>
-              <button onClick={() => onPay(trade.categoryId)} className="rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700">
-                Apply payment
-              </button>
-            </div>
-          )}
-        </div>
+        <TradeBills
+          key={trade.categoryId}
+          trade={trade}
+          readOnly={readOnly}
+          onCost={() => onCost(trade.categoryId)}
+          onPay={() => onPay(trade.categoryId)}
+          onEditBill={onEditBill}
+          onQuickBill={onQuickBill}
+        />
       ))}
-      <div className="flex flex-col gap-1 border-t border-slate-100 px-4 pt-2 text-xs text-slate-600">
+      <div className="flex flex-col gap-1 border-t border-slate-200 px-4 pt-2 text-xs text-slate-600">
         <div className="flex justify-between">
           <span>Client owes on this phase</span>
           <span>{formatCents(phase.owedCents)}</span>
@@ -305,6 +300,185 @@ function PhaseDetail({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+// "left" while there's room in the estimate, "over" once there isn't.
+function Remaining({ estimate, spent }: { estimate: number; spent: number }) {
+  if (!spent) return <span className="text-slate-500">Estimate {formatCents(estimate)}</span>;
+  const left = estimate - spent;
+  return (
+    <span className="text-slate-500">
+      of {formatCents(estimate)} ·{" "}
+      <span className={left < 0 ? "font-semibold text-rose-700" : "text-emerald-700"}>
+        {formatCents(Math.abs(left))} {left < 0 ? "over" : "left"}
+      </span>
+    </span>
+  );
+}
+
+function BillRow({ bill, readOnly, onEdit }: { bill: JobBill; readOnly: boolean; onEdit: () => void }) {
+  return (
+    <button disabled={readOnly} onClick={onEdit} className="flex w-full justify-between gap-3 py-1 text-left text-xs text-slate-600">
+      <span className="min-w-0 truncate">
+        {formatDay(bill.date)}
+        {bill.vendor && ` · ${bill.vendor}`}
+        {bill.note && ` · ${bill.note}`}
+      </span>
+      <span className="shrink-0 font-medium text-slate-800">{formatCents(bill.amountCents)}</span>
+    </button>
+  );
+}
+
+// An empty box that is ready again as soon as a bill is saved.
+function NextBill({ title, vendorHint, onSave }: { title: string; vendorHint: string; onSave: (amountCents: number, vendor: string) => Promise<void> }) {
+  const [amount, setAmount] = useState("");
+  const [vendor, setVendor] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <form
+      className="mt-1 flex items-center gap-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const cents = parseMoney(amount);
+        if (!cents) return setError("Enter the bill amount.");
+        setError(null);
+        setSaving(true);
+        try {
+          await onSave(cents, vendor.trim() || vendorHint);
+          setAmount("");
+          setVendor("");
+        } catch (err) {
+          setError((err as Error).message);
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <div className="w-24 shrink-0">
+        <input
+          inputMode="decimal"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+          className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-right text-base sm:text-sm"
+          placeholder="Bill $"
+          aria-label={`Bill amount for ${title}`}
+        />
+      </div>
+      <div className="min-w-0 flex-1">
+        <input
+          value={vendor}
+          onChange={(e) => setVendor(e.target.value)}
+          className="w-full rounded-md border border-slate-300 px-2 py-1.5 text-base sm:text-sm"
+          placeholder={vendorHint || "Paid to"}
+          aria-label={`Paid to for ${title}`}
+        />
+      </div>
+      <button disabled={saving || !amount} className="shrink-0 rounded-md bg-indigo-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-40">
+        {saving ? "…" : "Add"}
+      </button>
+      {error && <span className="text-xs text-rose-600">{error}</span>}
+    </form>
+  );
+}
+
+function TradeBills({
+  trade,
+  readOnly,
+  onCost,
+  onPay,
+  onEditBill,
+  onQuickBill,
+}: {
+  trade: JobTrade;
+  readOnly: boolean;
+  onCost: () => void;
+  onPay: () => void;
+  onEditBill: (bill: JobBill) => void;
+  onQuickBill: (lineId: string, amountCents: number, vendor: string) => Promise<void>;
+}) {
+  const [showAll, setShowAll] = useState(false);
+  // Lines nobody priced or billed stay folded away until asked for.
+  const used = trade.lines.filter((l) => l.amountCents > 0 || l.bills.length > 0);
+  const lines = showAll ? trade.lines : used;
+  const hidden = trade.lines.length - used.length;
+  const spentOn = (kind: string) => trade.lines.filter((l) => l.kind === kind).reduce((sum, l) => sum + l.spentCents, 0);
+  const labor = spentOn("LABOR");
+  const material = spentOn("MATERIAL");
+
+  return (
+    <div className="border-b border-slate-100">
+      <div className="bg-slate-50 px-4 py-2">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="text-sm font-semibold text-slate-900">{trade.name}</span>
+          <span className="text-sm font-semibold text-slate-900">{formatCents(trade.costCents)} spent</span>
+        </div>
+        <div className="flex flex-wrap justify-between gap-x-3 text-xs">
+          <Remaining estimate={trade.estimateCents} spent={trade.costCents} />
+          <span className="text-emerald-700">Client paid in {formatCents(trade.paidCents)}</span>
+        </div>
+        {(labor > 0 || material > 0) && (
+          <div className="text-xs text-slate-500">
+            Labor {formatCents(labor)} · Material {formatCents(material)}
+          </div>
+        )}
+      </div>
+
+      {lines.map((line) => (
+        <div key={line.id} className="border-t border-slate-100 px-4 py-2">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="min-w-0 text-sm text-slate-800">
+              {line.title}
+              {line.quoted && <span className="ml-2 text-xs font-semibold text-emerald-700">✓ Quote</span>}
+            </span>
+            <span className="shrink-0 text-sm font-medium text-slate-900">{line.spentCents ? formatCents(line.spentCents) : ""}</span>
+          </div>
+          <div className="text-right text-xs">
+            <Remaining estimate={line.amountCents} spent={line.spentCents} />
+          </div>
+          {line.bills.map((bill) => (
+            <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
+          ))}
+          {!readOnly && (
+            // The same supplier usually sends the next bill too.
+            <NextBill
+              title={line.title}
+              vendorHint={line.bills[line.bills.length - 1]?.vendor ?? ""}
+              onSave={(amountCents, vendor) => onQuickBill(line.id, amountCents, vendor)}
+            />
+          )}
+        </div>
+      ))}
+
+      {trade.otherBills.length > 0 && (
+        <div className="border-t border-slate-100 px-4 py-2">
+          <div className="text-sm text-slate-800">Not on the estimate</div>
+          {trade.otherBills.map((bill) => (
+            <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-x-4 gap-y-1 px-4 py-2 text-xs font-medium">
+        {hidden > 0 && (
+          <button onClick={() => setShowAll((v) => !v)} className="text-slate-600">
+            {showAll ? "Hide unpriced lines" : `Show ${hidden} unpriced line${hidden > 1 ? "s" : ""}`}
+          </button>
+        )}
+        {!readOnly && (
+          <>
+            <button onClick={onCost} className="text-indigo-600">
+              + Other bill
+            </button>
+            <button onClick={onPay} className="text-emerald-700">
+              Apply payment
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -377,7 +551,9 @@ function CostModal({
   const [kind, setKind] = useState(entry?.kind ?? "MATERIAL");
   const [vendor, setVendor] = useState(entry?.vendor ?? "");
   const [note, setNote] = useState(entry?.note ?? "");
+  const [lineId, setLineId] = useState(entry?.lineId ?? preset?.lineId ?? "");
   const trades = job.phases.find((p) => p.id === phaseId)?.trades ?? [];
+  const lines = trades.find((t) => t.categoryId === categoryId)?.lines ?? [];
 
   return (
     <Modal title={entry ? "Edit cost" : "Add cost"} onClose={onClose}>
@@ -386,7 +562,7 @@ function CostModal({
         onSubmit={(e) => {
           e.preventDefault();
           form.submit((amountCents) =>
-            onSubmit({ date: form.date, amountCents, phaseId: phaseId || null, categoryId: categoryId || null, kind, vendor, note }),
+            onSubmit({ date: form.date, amountCents, phaseId: phaseId || null, categoryId: categoryId || null, lineId: lineId || null, kind, vendor, note }),
           );
         }}
       >
@@ -398,13 +574,14 @@ function CostModal({
             onChange={(e) => {
               setPhaseId(e.target.value);
               setCategoryId("");
+              setLineId("");
             }}
             className={field}
           >
             <option value="">Not assigned</option>
-            {job.phases.map((p) => (
+            {job.phases.map((p, n) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {phaseLabel(n, p.name)}
               </option>
             ))}
           </select>
@@ -412,7 +589,15 @@ function CostModal({
         <div className="grid grid-cols-2 gap-3">
           <label className={label}>
             Trade
-            <select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className={field} disabled={!phaseId}>
+            <select
+              value={categoryId}
+              onChange={(e) => {
+                setCategoryId(e.target.value);
+                setLineId("");
+              }}
+              className={field}
+              disabled={!phaseId}
+            >
               <option value="">—</option>
               {trades.map((t) => (
                 <option key={t.categoryId} value={t.categoryId}>
@@ -430,6 +615,19 @@ function CostModal({
             </select>
           </label>
         </div>
+        {lines.length > 0 && (
+          <label className={label}>
+            Estimate line
+            <select value={lineId} onChange={(e) => setLineId(e.target.value)} className={field}>
+              <option value="">Not on the estimate</option>
+              {lines.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.title}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className={label}>
           Paid to
           <input value={vendor} onChange={(e) => setVendor(e.target.value)} className={field} placeholder="Sub or supplier" />
@@ -460,11 +658,18 @@ function PaymentModal({
 }) {
   const form = useEntry(entry, onClose);
   const [phaseId, setPhaseId] = useState(entry?.phaseId ?? preset?.phaseId ?? "");
-  const [categoryId, setCategoryId] = useState(entry?.categoryId ?? preset?.categoryId ?? "");
-  const [part, setPart] = useState(entry?.part ?? "");
+  const [lineIds, setLineIds] = useState<string[]>(() =>
+    chosenLines(
+      job.phases.find((p) => p.id === (entry?.phaseId ?? preset?.phaseId)),
+      entry ?? { categoryId: preset?.categoryId },
+    ),
+  );
+  const [listOpen, setListOpen] = useState(lineIds.length > 0);
   const [note, setNote] = useState(entry?.note ?? "");
-  const trades = job.phases.find((p) => p.id === phaseId)?.trades ?? [];
-  const trade = trades.find((t) => t.categoryId === categoryId);
+  const phase = job.phases.find((p) => p.id === phaseId);
+  const lines = phase?.trades.flatMap((t) => t.lines.map((l) => ({ ...l, trade: t.name }))) ?? [];
+  const picked = lines.filter((l) => lineIds.includes(l.id));
+  const pickedOwed = picked.reduce((sum, l) => sum + Math.max(0, l.priceCents - l.paidCents), 0);
 
   return (
     <Modal title={entry ? "Edit payment" : "Record payment"} onClose={onClose}>
@@ -473,71 +678,76 @@ function PaymentModal({
         onSubmit={(e) => {
           e.preventDefault();
           form.submit((amountCents) =>
-            onSubmit({ date: form.date, amountCents, phaseId: phaseId || null, categoryId: categoryId || null, part: part || null, note }),
+            onSubmit({ date: form.date, amountCents, phaseId: phaseId || null, lineIds: picked.map((l) => l.id), note }),
           );
         }}
       >
         {form.fields}
         <label className={label}>
-          Apply to
+          Phase
           <select
             value={phaseId}
             onChange={(e) => {
               setPhaseId(e.target.value);
-              setCategoryId("");
-              setPart("");
+              setLineIds([]);
+              setListOpen(false);
             }}
             className={field}
           >
             <option value="">Automatic (oldest unpaid first)</option>
-            {job.phases.map((p) => (
+            {job.phases.map((p, n) => (
               <option key={p.id} value={p.id}>
-                {p.name} — owes {formatCents(p.owedCents)}
+                {phaseLabel(n, p.name)} — owes {formatCents(p.owedCents)}
               </option>
             ))}
           </select>
         </label>
-        {phaseId && (
-          <label className={label}>
-            Trade
-            <select
-              value={categoryId}
-              onChange={(e) => {
-                setCategoryId(e.target.value);
-                setPart("");
-              }}
-              className={field}
+        {phase && (
+          <div>
+            <div className={label}>Line items (optional)</div>
+            <button
+              type="button"
+              onClick={() => setListOpen((v) => !v)}
+              aria-expanded={listOpen}
+              className="mt-1 flex w-full items-center justify-between rounded-md border border-slate-300 px-3 py-2 text-left text-sm text-slate-700"
             >
-              <option value="">Whole phase</option>
-              {trades.map((t) => (
-                <option key={t.categoryId} value={t.categoryId}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {trade && (
-          <label className={label}>
-            Part
-            <select value={part} onChange={(e) => setPart(e.target.value)} className={field}>
-              <option value="">Whole trade</option>
-              <option value="LABOR">Labor</option>
-              <option value="MATERIAL">Material</option>
-              {trade.items.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.description}
-                </option>
-              ))}
-            </select>
-          </label>
+              <span>{picked.length ? `${picked.length} selected · owes ${formatCents(pickedOwed)}` : "Whole phase"}</span>
+              <span>{listOpen ? "▴" : "▾"}</span>
+            </button>
+            {listOpen && (
+              <div className="mt-1 max-h-60 overflow-y-auto rounded-md border border-slate-200">
+                {lines.map((l) => (
+                  <label key={l.id} className="flex items-start gap-3 border-b border-slate-100 px-3 py-2">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-5 w-5 shrink-0"
+                      checked={lineIds.includes(l.id)}
+                      onChange={(e) => setLineIds((ids) => (e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id)))}
+                    />
+                    <span className="min-w-0 flex-1 text-sm text-slate-800">
+                      {l.title}
+                      <span className="block text-xs text-slate-500">{l.trade}</span>
+                    </span>
+                    <span className="shrink-0 text-right text-xs text-slate-600">
+                      {l.priceCents === 0 ? "not priced" : l.paidCents >= l.priceCents ? "paid" : `owes ${formatCents(l.priceCents - l.paidCents)}`}
+                    </span>
+                  </label>
+                ))}
+                {lines.length === 0 && <div className="px-3 py-2 text-sm text-slate-500">This phase has no line items.</div>}
+              </div>
+            )}
+          </div>
         )}
         <label className={label}>
           Note
           <input value={note} onChange={(e) => setNote(e.target.value)} className={field} placeholder="e.g. Check #1042" />
         </label>
         <div className="text-xs text-slate-500">
-          {phaseId ? "Anything extra spills into the rest of that phase, then the next." : "Fills the earliest unpaid work first."}
+          {picked.length
+            ? "Anything beyond the selected lines goes to the rest of this phase, then the next."
+            : phaseId
+              ? "Applies to this phase. Anything beyond it carries into the next."
+              : "Fills the earliest unpaid work first."}
         </div>
         {form.error && <div className="text-sm text-rose-600">{form.error}</div>}
         <Buttons saving={form.saving} onClose={onClose} />

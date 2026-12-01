@@ -298,14 +298,30 @@ export interface TemplatesResponse {
   trades: string[];
 }
 
+export type LineKind = "LABOR" | "MATERIAL" | "OTHER";
+
+export interface PlanLine {
+  id: string;
+  title: string;
+  kind: LineKind;
+  amountCents: number;
+  notes: string | null;
+  // A real contractor quote, not an estimate.
+  quoted: boolean;
+}
+
 export interface PlanTrade {
   categoryId: string;
   name: string;
   notes: string | null;
-  laborCents: number;
-  materialCents: number;
-  items: { id: string; description: string | null; amountCents: number }[];
+  sqft: number | null;
+  lines: PlanLine[];
   totalCents: number;
+}
+
+export interface OutlinePhase {
+  name: string;
+  trades: { name: string; lines: { title: string; kind: LineKind }[] }[];
 }
 
 export interface PlanPhase {
@@ -334,11 +350,20 @@ export interface ProjectPlan {
   // Set when profit is a flat dollar figure rather than a percentage.
   profitFixedCents: number | null;
   contingencyBps: number;
+  contingencyFixedCents: number | null;
   typeNames: string[];
   drawMode: "AMOUNT" | "PERCENT";
   phases: PlanPhase[];
   totals: { linesCents: number; profitCents: number; contingencyCents: number; priceCents: number };
   milestones: PlanMilestone[];
+}
+
+export interface JobBill {
+  id: string;
+  date: string;
+  amountCents: number;
+  vendor: string | null;
+  note: string | null;
 }
 
 export interface JobTrade {
@@ -349,7 +374,13 @@ export interface JobTrade {
   paidCents: number;
   costCents: number;
   notes: string | null;
-  items: { id: string; description: string | null; amountCents: number }[];
+  sqft: number | null;
+  laborCostCents: number;
+  materialCostCents: number;
+  laborEstimateCents: number;
+  materialEstimateCents: number;
+  lines: (PlanLine & { bills: JobBill[]; spentCents: number; priceCents: number; paidCents: number })[];
+  otherBills: JobBill[];
 }
 
 export interface JobPhase {
@@ -373,6 +404,7 @@ export interface JobCost {
   categoryId: string | null;
   appliedTo: string;
   kind: string | null;
+  lineId: string | null;
   vendor: string | null;
   note: string | null;
 }
@@ -384,12 +416,25 @@ export interface JobPayment {
   phaseId: string | null;
   categoryId: string | null;
   part: string | null;
+  lineIds: string[];
   note: string | null;
   aimedAt: string | null;
   split: { name: string; cents: number }[];
 }
 
+export interface ReviewPoint {
+  tone: "good" | "bad" | "note";
+  text: string;
+}
+
 export interface Job {
+  review: {
+    done: boolean;
+    plannedProfitCents: number;
+    actualProfitCents: number;
+    headline: ReviewPoint;
+    points: ReviewPoint[];
+  };
   totals: {
     estimateCostCents: number;
     profitCents: number;

@@ -1,0 +1,106 @@
+// One estimate line: its title, type, amount, notes and whether the figure is a
+// real contractor quote.
+
+import { useState } from "react";
+import { Modal } from "./Modal";
+import { centsToInputValue, parseMoney } from "../lib/money";
+import type { LineKind, PlanLine } from "../types";
+
+const field = "mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm";
+const label = "text-sm font-medium text-slate-700";
+
+export interface LineValues {
+  title: string;
+  kind: LineKind;
+  amountCents: number;
+  notes: string;
+  quoted: boolean;
+}
+
+export function LineSheet({
+  heading,
+  line,
+  onSave,
+  onDelete,
+  onClose,
+}: {
+  heading: string;
+  // Absent when adding a new line.
+  line?: PlanLine;
+  onSave: (values: LineValues) => void;
+  onDelete?: () => void;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState(line?.title ?? "");
+  const [kind, setKind] = useState<LineKind>(line?.kind ?? "MATERIAL");
+  const [amount, setAmount] = useState(line?.amountCents ? centsToInputValue(line.amountCents) : "");
+  const [notes, setNotes] = useState(line?.notes ?? "");
+  const [quoted, setQuoted] = useState(line?.quoted ?? false);
+  const [error, setError] = useState<string | null>(null);
+
+  function submit() {
+    const amountCents = amount.trim() === "" ? 0 : parseMoney(amount);
+    if (!title.trim()) return setError("Give the line a name.");
+    if (amountCents === null) return setError("Check the amount.");
+    onSave({ title: title.trim(), kind, amountCents, notes, quoted });
+    onClose();
+  }
+
+  return (
+    <Modal title={heading} onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <label className={label}>
+          Line title
+          <textarea autoFocus={!line} value={title} onChange={(e) => setTitle(e.target.value)} rows={2} className={field} placeholder="e.g. Framing lumber" />
+        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className={label}>
+            Type
+            <select value={kind} onChange={(e) => setKind(e.target.value as LineKind)} className={field}>
+              <option value="MATERIAL">Material</option>
+              <option value="LABOR">Labor</option>
+              <option value="OTHER">Other</option>
+            </select>
+          </label>
+          <label className={label}>
+            Amount
+            <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={field} placeholder="0" />
+          </label>
+        </div>
+        <label className="flex items-center gap-3 text-sm text-slate-700">
+          <input type="checkbox" className="h-5 w-5 shrink-0" checked={quoted} onChange={(e) => setQuoted(e.target.checked)} />
+          Contractor Quote received
+        </label>
+        <label className={label}>
+          Notes (only you see these)
+          <textarea value={notes} onChange={(e) => setNotes(e.target.value)} rows={3} className={field} />
+        </label>
+        {error && <div className="text-sm text-rose-600">{error}</div>}
+        <div className="flex items-center justify-between gap-2 pt-1">
+          {onDelete ? (
+            <button
+              onClick={() => {
+                if (line?.amountCents && !confirm("Delete this line?")) return;
+                onDelete();
+                onClose();
+              }}
+              className="text-xs font-medium text-rose-600"
+            >
+              Delete line
+            </button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <button onClick={onClose} className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700">
+              Cancel
+            </button>
+            <button onClick={submit} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
+              Save
+            </button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}

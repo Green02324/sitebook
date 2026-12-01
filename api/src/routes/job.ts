@@ -31,6 +31,8 @@ interface Entry {
   phaseId: string | null;
   phase: string | null;
   categoryId: string | null;
+  // Set for a bill entered against an estimate line.
+  line: { id: string; costKind: string | null } | null;
 }
 
 // Shared checks: a date, a positive amount, and a phase/trade that really
@@ -42,10 +44,31 @@ async function parseEntry(req: Request): Promise<Entry | string> {
     return "Enter an amount greater than zero";
   }
   const projectId = req.project!.id;
+  // A bill against a line takes its phase, trade and type from that line.
+  const lineId = (req.body as { lineId?: unknown }).lineId;
+  if (lineId) {
+    const line = await prisma.transaction.findFirst({ where: { id: String(lineId), projectId, mode: "ESTIMATE" } });
+    if (!line) return "That line isn't on this job's estimate";
+    return {
+      date: new Date(date),
+      amountCents,
+      phaseId: line.phaseId,
+      phase: line.phase,
+      categoryId: line.categoryId,
+      line: { id: line.id, costKind: line.costKind },
+    };
+  }
   const phase = phaseId ? await prisma.projectPhase.findFirst({ where: { id: String(phaseId), projectId } }) : null;
   if (phaseId && !phase) return "That phase isn't on this job";
   if (categoryId && !(await prisma.category.findFirst({ where: { id: String(categoryId), projectId } }))) return "That trade isn't on this job";
-  return { date: new Date(date), amountCents, phaseId: phase?.id ?? null, phase: phase?.name ?? null, categoryId: categoryId ? String(categoryId) : null };
+  return {
+    date: new Date(date),
+    amountCents,
+    phaseId: phase?.id ?? null,
+    phase: phase?.name ?? null,
+    categoryId: categoryId ? String(categoryId) : null,
+    line: null,
+  };
 }
 
 router.get(
@@ -56,11 +79,22 @@ router.get(
 for (const kind of ["costs", "payments"] as const) {
   const type = kind === "costs" ? ("DEBIT" as const) : ("CREDIT" as const);
 
-  const fields = (req: Request, entry: Entry) => {
+  const fields = (req: Request, { line, ...entry }: Entry) => {
     const body = req.body as Record<string, unknown>;
     if (kind === "costs") {
-      const costKind = body.kind === "LABOR" || body.kind === "MATERIAL" || body.kind === "OTHER" ? body.kind : null;
-      return { ...entry, costKind, vendor: text(body.vendor, 120), notes: text(body.note), targetItemId: null };
+      const chosen = body.kind === "LABOR" || body.kind === "MATERIAL" || body.kind === "OTHER" ? body.kind : null;
+      return {
+        ...entry,
+        costKind: line ? line.costKind : chosen,
+        vendor: text(body.vendor, 120),
+        notes: text(body.note),
+        targetItemId: line?.id ?? null,
+      };
+    }
+    // Chosen line items win over any trade or part.
+    const lineIds = entry.phaseId && Array.isArray(body.lineIds) ? body.lineIds.filter((x): x is string => typeof x === "string").slice(0, 200) : [];
+    if (lineIds.length > 0) {
+      return { ...entry, categoryId: null, costKind: null, targetItemId: null, targetLineIds: lineIds, notes: text(body.note), vendor: null };
     }
     // A payment's target: a whole phase, a trade in it, or one part of that trade.
     const part = entry.phaseId && entry.categoryId ? text(body.part, 60) : null;
@@ -70,6 +104,7 @@ for (const kind of ["costs", "payments"] as const) {
       categoryId: entry.phaseId ? entry.categoryId : null,
       costKind: isKind ? part : null,
       targetItemId: part && !isKind ? part : null,
+      targetLineIds: [],
       notes: text(body.note),
       vendor: null,
     };

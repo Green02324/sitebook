@@ -9,7 +9,7 @@ import categoriesRouter from "./categories";
 import transactionsRouter from "./transactions";
 import planRouter, { loadPlan } from "./plan";
 import jobRouter from "./job";
-import { parsePhases } from "./templates";
+import { parseOutline } from "../lib/outline";
 import type { Prisma, ProjectStatus } from "@prisma/client";
 
 interface ProjectFieldsInput {
@@ -119,7 +119,7 @@ router.post(
       drawMode?: string;
     };
     const name = body.name?.trim();
-    const phases = parsePhases(body.phases);
+    const phases = parseOutline(body.phases);
     if (!name) {
       res.status(400).json({ error: "Give the job a name" });
       return;
@@ -160,7 +160,7 @@ router.post(
           },
         });
 
-        const tradeNames = [...new Set(phases.flatMap((p) => p.trades))];
+        const tradeNames = [...new Set(phases.flatMap((p) => p.trades.map((t) => t.name)))];
         await tx.category.createMany({ data: tradeNames.map((t) => ({ projectId: project.id, name: t })) });
         const categories = await tx.category.findMany({ where: { projectId: project.id } });
         const categoryId = new Map(categories.map((c) => [c.name, c.id]));
@@ -170,7 +170,24 @@ router.post(
           const created = await tx.projectPhase.create({ data: { projectId: project.id, name: phase.name, sortOrder: index } });
           phaseId.set(phase.name, created.id);
           await tx.phaseTrade.createMany({
-            data: phase.trades.map((t, i) => ({ phaseId: created.id, categoryId: categoryId.get(t)!, sortOrder: i })),
+            data: phase.trades.map((t, i) => ({ phaseId: created.id, categoryId: categoryId.get(t.name)!, sortOrder: i })),
+          });
+          // Every line starts unpriced, ready for figures and quotes.
+          await tx.transaction.createMany({
+            data: phase.trades.flatMap((t) =>
+              t.lines.map((line, i) => ({
+                projectId: project.id,
+                phaseId: created.id,
+                phase: phase.name,
+                categoryId: categoryId.get(t.name)!,
+                type: "DEBIT" as const,
+                mode: "ESTIMATE" as const,
+                costKind: line.kind,
+                description: line.title,
+                amountCents: 0,
+                sortOrder: i,
+              })),
+            ),
           });
         }
 
@@ -283,7 +300,18 @@ router.get(
           (a.category?.name ?? "").localeCompare(b.category?.name ?? ""),
       );
     }
-    const debits = transactions.filter((t) => t.type === "DEBIT").map(toLine);
+    const debits = transactions
+      .filter((t) => t.type === "DEBIT" && (!plan || t.amountCents > 0))
+      .map((t) => {
+        const line = toLine(t);
+        if (!plan) return line;
+        const index = plan.phases.findIndex((p) => p.id === t.phaseId);
+        return {
+          ...line,
+          phase: index < 0 ? line.phase : `Phase ${index + 1}: ${plan.phases[index].name}`,
+          description: t.quoted ? `${line.description ?? ""} (quoted)` : line.description,
+        };
+      });
     const credits = transactions.filter((t) => t.type === "CREDIT").map(toLine);
     const owner = await prisma.user.findUnique({ where: { id: req.project!.userId } });
 

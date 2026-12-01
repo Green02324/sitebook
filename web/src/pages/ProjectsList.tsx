@@ -141,7 +141,7 @@ export function ProjectsList() {
                   {p.address}
                 </button>
               )}
-              <span className="text-xs text-slate-400">{p._count?.transactions ?? 0} transactions</span>
+              <span className="text-xs text-slate-400">{p.isPhased ? (p.jobNumber ? `Job ${p.jobNumber}` : "") : `${p._count?.transactions ?? 0} transactions`}</span>
             </Link>
           ))}
           {projects.length === 0 && (

@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { Modal } from "./Modal";
 import { centsToInputValue, formatCents, parseMoney } from "../lib/money";
+import { phaseLabel } from "../lib/phase";
 import type { PlanMilestone, PlanPhase, ProjectPlan } from "../types";
 
 const field = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm";
@@ -126,9 +127,9 @@ export function ScheduleEditor({
             <div className="flex items-center gap-2">
               <select value={r.when} onChange={(e) => setRow(i, { when: e.target.value })} className={field} aria-label="When it is due">
                 <option value="SIGNING">Due on signing</option>
-                {phases.map((p) => (
+                {phases.map((p, n) => (
                   <option key={p.id} value={`P:${p.id}`}>
-                    Due before {p.name}
+                    Due before {phaseLabel(n, p.name)}
                   </option>
                 ))}
                 <option value="END">Due at end of job</option>

@@ -32,24 +32,31 @@ export async function loadPlan(projectId: string) {
       orderBy: { sortOrder: "asc" },
       include: { trades: { orderBy: { sortOrder: "asc" }, include: { category: true } } },
     }),
-    prisma.transaction.findMany({ where: { projectId, mode: "ESTIMATE", type: "DEBIT" }, orderBy: { createdAt: "asc" } }),
+    prisma.transaction.findMany({
+      where: { projectId, mode: "ESTIMATE", type: "DEBIT" },
+      orderBy: [{ sortOrder: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
+    }),
     prisma.paymentMilestone.findMany({ where: { projectId }, orderBy: { sortOrder: "asc" } }),
   ]);
 
   const phaseViews = phases.map((phase) => {
     const trades = phase.trades.map((t) => {
-      const mine = lines.filter((l) => l.phaseId === phase.id && l.categoryId === t.categoryId);
-      const sum = (kind: string) => mine.filter((l) => l.costKind === kind).reduce((s, l) => s + l.amountCents, 0);
-      const items = mine
-        .filter((l) => l.costKind !== "LABOR" && l.costKind !== "MATERIAL")
-        .map((l) => ({ id: l.id, description: l.description, amountCents: l.amountCents }));
+      const mine = lines
+        .filter((l) => l.phaseId === phase.id && l.categoryId === t.categoryId)
+        .map((l) => ({
+          id: l.id,
+          title: l.description ?? (l.costKind === "LABOR" ? "Labor" : l.costKind === "MATERIAL" ? "Material" : "Item"),
+          kind: l.costKind ?? "OTHER",
+          amountCents: l.amountCents,
+          notes: l.notes,
+          quoted: l.quoted,
+        }));
       return {
         categoryId: t.categoryId,
         name: t.category.name,
         notes: t.notes,
-        laborCents: sum("LABOR"),
-        materialCents: sum("MATERIAL"),
-        items,
+        sqft: t.sqft,
+        lines: mine,
         totalCents: mine.reduce((s, l) => s + l.amountCents, 0),
       };
     });
@@ -57,17 +64,21 @@ export async function loadPlan(projectId: string) {
     return { id: phase.id, name: phase.name, trades, ...priceFor(linesCents, project.profitBps, project.contingencyBps) };
   });
 
-  // A flat profit figure replaces the percentage, split by each phase's cost.
-  if (project.profitFixedCents !== null) {
+  // A flat profit or contingency figure replaces its percentage, split by each
+  // phase's cost.
+  const split = (fixed: number | null, key: "profitCents" | "contingencyCents") => {
+    if (fixed === null || fixed === undefined) return;
     const shares = shareOut(
-      project.profitFixedCents,
+      fixed,
       phaseViews.map((p) => p.linesCents),
     );
     phaseViews.forEach((p, i) => {
-      p.profitCents = shares[i];
+      p[key] = shares[i];
       p.priceCents = p.linesCents + p.profitCents + p.contingencyCents;
     });
-  }
+  };
+  split(project.profitFixedCents, "profitCents");
+  split(project.contingencyFixedCents, "contingencyCents");
 
   const total = (key: "linesCents" | "profitCents" | "contingencyCents" | "priceCents") => phaseViews.reduce((s, p) => s + p[key], 0);
   const suggested = suggestPayments(milestones, phaseViews);
@@ -80,7 +91,9 @@ export async function loadPlan(projectId: string) {
     profitBps: project.profitBps,
     profitFixedCents: project.profitFixedCents,
     contingencyBps: project.contingencyBps,
+    contingencyFixedCents: project.contingencyFixedCents,
     typeNames: project.typeNames,
+    status: project.status,
     drawMode: project.drawMode,
     phases: phaseViews,
     totals: {
@@ -142,6 +155,15 @@ router.put(
         return;
       }
       data.profitFixedCents = profitFixedCents;
+    }
+    const { contingencyFixedCents } = req.body as { contingencyFixedCents?: number | null };
+    if (contingencyBps !== undefined) data.contingencyFixedCents = null;
+    else if (contingencyFixedCents !== undefined) {
+      if (contingencyFixedCents !== null && !wholeCents(contingencyFixedCents)) {
+        res.status(400).json({ error: "Contingency must be a positive amount" });
+        return;
+      }
+      data.contingencyFixedCents = contingencyFixedCents;
     }
     await prisma.project.update({ where: { id: req.project!.id }, data });
     await reply(req, res);
@@ -237,11 +259,26 @@ router.post(
       update: {},
     });
     const count = await prisma.phaseTrade.count({ where: { phaseId: phase.id } });
-    await prisma.phaseTrade.upsert({
-      where: { phaseId_categoryId: { phaseId: phase.id, categoryId: category.id } },
-      create: { phaseId: phase.id, categoryId: category.id, sortOrder: count },
-      update: {},
-    });
+    const existing = await prisma.phaseTrade.findUnique({ where: { phaseId_categoryId: { phaseId: phase.id, categoryId: category.id } } });
+    if (!existing) {
+      await prisma.$transaction([
+        prisma.phaseTrade.create({ data: { phaseId: phase.id, categoryId: category.id, sortOrder: count } }),
+        prisma.transaction.createMany({
+          data: (["LABOR", "MATERIAL"] as const).map((kind, i) => ({
+            projectId,
+            phaseId: phase.id,
+            phase: phase.name,
+            categoryId: category.id,
+            type: "DEBIT" as const,
+            mode: "ESTIMATE" as const,
+            costKind: kind,
+            description: kind === "LABOR" ? "Labor" : "Material",
+            amountCents: 0,
+            sortOrder: i,
+          })),
+        }),
+      ]);
+    }
     await reply(req, res, 201);
   }),
 );
@@ -271,58 +308,48 @@ router.delete(
   }),
 );
 
-// Sets the labor or material figure for a trade in a phase. Zero removes it.
-router.put(
-  "/phases/:phaseId/trades/:categoryId/amount",
-  ah(async (req, res) => {
-    const found = await findTrade(req);
-    const { kind, amountCents } = req.body as { kind?: string; amountCents?: number };
-    if (!found || (kind !== "LABOR" && kind !== "MATERIAL") || !wholeCents(amountCents)) {
-      res.status(400).json({ error: "A trade, Labor or Material, and an amount are required" });
-      return;
-    }
-    const where = { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" as const, costKind: kind };
-    await prisma.$transaction(async (tx) => {
-      await tx.transaction.deleteMany({ where });
-      if (amountCents > 0) {
-        await tx.transaction.create({
-          data: {
-            ...where,
-            projectId: req.project!.id,
-            type: "DEBIT",
-            amountCents,
-            phase: found.phase.name,
-            description: kind === "LABOR" ? "Labor" : "Material",
-          },
-        });
-      }
-    });
-    await reply(req, res);
-  }),
-);
+// --- Line items ------------------------------------------------------------
 
-// Anything that isn't plain labor or material: a permit fee, a dumpster.
+// Reads whichever line fields were sent; a string is the complaint to show.
+function lineFields(body: Record<string, unknown>) {
+  const data: { description?: string; amountCents?: number; costKind?: string; notes?: string | null; quoted?: boolean } = {};
+  if (body.title !== undefined) {
+    const title = typeof body.title === "string" ? body.title.trim().slice(0, 160) : "";
+    if (!title) return "Give the line a name";
+    data.description = title;
+  }
+  if (body.amountCents !== undefined) {
+    if (!wholeCents(body.amountCents)) return "Amounts must be positive numbers";
+    data.amountCents = body.amountCents;
+  }
+  if (body.kind !== undefined) data.costKind = body.kind === "LABOR" || body.kind === "MATERIAL" ? body.kind : "OTHER";
+  if (body.notes !== undefined) data.notes = typeof body.notes === "string" && body.notes.trim() ? body.notes.slice(0, 4000) : null;
+  if (body.quoted !== undefined) data.quoted = body.quoted === true;
+  return data;
+}
+
 router.post(
   "/phases/:phaseId/trades/:categoryId/items",
   ah(async (req, res) => {
     const found = await findTrade(req);
-    const description = cleanName(req.body?.description);
-    const amountCents = req.body?.amountCents;
-    if (!found || !description || !wholeCents(amountCents)) {
-      res.status(400).json({ error: "A description and amount are required" });
+    const data = lineFields(req.body ?? {});
+    if (!found || typeof data === "string" || !data.description) {
+      res.status(400).json({ error: typeof data === "string" ? data : "Give the line a name" });
       return;
     }
+    const sortOrder = await prisma.transaction.count({ where: { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" } });
     await prisma.transaction.create({
       data: {
+        costKind: "OTHER",
+        amountCents: 0,
+        ...data,
+        sortOrder,
         projectId: req.project!.id,
         phaseId: found.phase.id,
         phase: found.phase.name,
         categoryId: req.params.categoryId,
         type: "DEBIT",
         mode: "ESTIMATE",
-        costKind: "OTHER",
-        description,
-        amountCents,
       },
     });
     await reply(req, res, 201);
@@ -332,16 +359,12 @@ router.post(
 router.put(
   "/items/:itemId",
   ah(async (req, res) => {
-    const description = cleanName(req.body?.description);
-    const amountCents = req.body?.amountCents;
-    if (!description || !wholeCents(amountCents)) {
-      res.status(400).json({ error: "A description and amount are required" });
+    const data = lineFields(req.body ?? {});
+    if (typeof data === "string") {
+      res.status(400).json({ error: data });
       return;
     }
-    await prisma.transaction.updateMany({
-      where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE", costKind: "OTHER" },
-      data: { description, amountCents },
-    });
+    await prisma.transaction.updateMany({ where: { id: req.params.itemId, projectId: req.project!.id, mode: "ESTIMATE" }, data });
     await reply(req, res);
   }),
 );
@@ -370,6 +393,15 @@ router.put(
     const oldId = req.params.categoryId;
     const { notes } = req.body as { notes?: unknown };
     const name = req.body?.name === undefined ? null : cleanName(req.body.name);
+
+    const { sqft } = req.body as { sqft?: unknown };
+    if (sqft !== undefined) {
+      if (sqft !== null && !(Number.isInteger(sqft) && (sqft as number) >= 0 && (sqft as number) <= 10_000_000)) {
+        res.status(400).json({ error: "Square feet must be a whole number" });
+        return;
+      }
+      await prisma.phaseTrade.update({ where: { id: found.link.id }, data: { sqft: (sqft as number | null) || null } });
+    }
 
     if (notes !== undefined) {
       const value = typeof notes === "string" && notes.trim() ? notes.slice(0, 4000) : null;
@@ -462,8 +494,9 @@ router.put(
 
 // --- The client's copy -----------------------------------------------------
 
-// Trade names and one total. No line prices, labor/material split, profit or
-// contingency are passed to the PDF builder at all, so none can leak into it.
+// Scope and one total, plus (only if asked) a price for each phase. Line
+// prices, the labor/material split, profit, contingency and private notes are
+// never passed to the PDF builder, so none can leak into it.
 router.get(
   "/client-pdf",
   ah(async (req, res) => {
@@ -471,6 +504,7 @@ router.get(
     const plan = await loadPlan(project.id);
     const owner = await prisma.user.findUnique({ where: { id: project.userId } });
     const extra = Array.isArray(project.extraContacts) ? (project.extraContacts as { name?: string }[]) : [];
+    const showPhaseCosts = req.query.phaseCosts === "true";
 
     const bytes = await buildClientEstimatePdf({
       projectName: project.name,
@@ -480,10 +514,15 @@ router.get(
       address: project.address,
       summary: project.description,
       generatedAt: new Date().toISOString().slice(0, 10),
-      // Only trades that carry a price: the starter lists are long, and an
-      // unpriced "Septic" on the client's copy would read as included.
+      // Only trades that carry a price: an unpriced "Septic" on the client's
+      // copy would read as included.
       phases: plan.phases
-        .map((p) => ({ name: p.name, trades: p.trades.filter((t) => t.totalCents > 0).map((t) => t.name) }))
+        .map((p, i) => ({
+          number: i + 1,
+          name: p.name,
+          trades: p.trades.filter((t) => t.totalCents > 0).map((t) => t.name),
+          priceCents: showPhaseCosts ? p.priceCents : null,
+        }))
         .filter((p) => p.trades.length > 0),
       totalCents: plan.totals.priceCents,
     });
