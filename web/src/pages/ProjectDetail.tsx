@@ -454,6 +454,9 @@ function CategorySettingsModal({
           </div>
         ))}
         {categories.length === 0 && <div className="text-sm text-slate-500">None yet.</div>}
+        <button type="button" onClick={onClose} className="mt-1 rounded-md border border-slate-300 px-4 py-2.5 text-sm font-medium text-slate-700">
+          Done
+        </button>
       </div>
     </Modal>
   );

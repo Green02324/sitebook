@@ -91,7 +91,7 @@ export function LineSheet({
         </div>
         <label className="flex items-center gap-3 text-sm text-slate-700">
           <input type="checkbox" className="h-5 w-5 shrink-0" checked={quoted} onChange={(e) => setQuoted(e.target.checked)} />
-          Contractor Quote received
+          Quote In
         </label>
         <label className={label}>
           Notes (only you see these)

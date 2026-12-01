@@ -276,19 +276,20 @@ router.post(
     if (!existing) {
       await prisma.$transaction([
         prisma.phaseTrade.create({ data: { phaseId: phase.id, categoryId: category.id, sortOrder: count } }),
-        prisma.transaction.createMany({
-          data: (["LABOR", "MATERIAL"] as const).map((kind, i) => ({
+        // One line, shown as the trade's own row; sub-lines are added if wanted.
+        prisma.transaction.create({
+          data: {
             projectId,
             phaseId: phase.id,
             phase: phase.name,
             categoryId: category.id,
-            type: "DEBIT" as const,
-            mode: "ESTIMATE" as const,
-            costKind: kind,
-            description: kind === "LABOR" ? "Labor" : "Material",
+            type: "DEBIT",
+            mode: "ESTIMATE",
+            costKind: "OTHER",
+            description: name,
             amountCents: 0,
-            sortOrder: i,
-          })),
+            sortOrder: 0,
+          },
         }),
       ]);
     }
@@ -443,6 +444,10 @@ router.put(
 
     const current = await prisma.category.findUniqueOrThrow({ where: { id: oldId } });
     if (name && name !== current.name) {
+      await prisma.transaction.updateMany({
+        where: { phaseId: found.phase.id, categoryId: oldId, mode: "ESTIMATE", description: current.name },
+        data: { description: name },
+      });
       const elsewhere = await prisma.phaseTrade.count({ where: { categoryId: oldId, phaseId: { not: found.phase.id } } });
       const target = await prisma.category.findUnique({ where: { projectId_name: { projectId, name } } });
       if (target && (await prisma.phaseTrade.count({ where: { phaseId: found.phase.id, categoryId: target.id } }))) {

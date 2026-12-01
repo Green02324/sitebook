@@ -325,7 +325,7 @@ router.get(
           description: [
             // A sub-line prints with the line it belongs to.
             transactions.find((x) => x.id === t.parentLineId)?.description,
-            t.quoted ? `${line.description ?? ""} (quoted)` : line.description,
+            t.quoted ? `${line.description ?? ""} (Quote In)` : line.description,
           ]
             .filter(Boolean)
             .join(" - "),

@@ -56,6 +56,9 @@ export function parseOutline(value: unknown): OutlinePhase[] | null {
   return phases;
 }
 
+// Trades that are one thing to price rather than labor plus material.
+const SINGLE_ITEM = new Set(["Dumpsters", "Portable Toilet", "Cleaning", "Punch List", "Misc. Labor"]);
+
 // From a starter template: soft costs are single fees, everything else gets a
 // labor line and a material line.
 export function outlineFromTemplate(templates: TemplatePhase[][]): OutlinePhase[] {
@@ -64,7 +67,7 @@ export function outlineFromTemplate(templates: TemplatePhase[][]): OutlinePhase[
     trades: phase.trades.map((name) => ({
       name,
       lines:
-        phase.name === "Soft Costs"
+        phase.name === "Soft Costs" || SINGLE_ITEM.has(name)
           ? [{ title: name, kind: "OTHER" as const }]
           : [
               { title: "Labor", kind: "LABOR" as const },
@@ -133,7 +136,7 @@ The phases, in construction order, are: ${PHASE_NAMES.join(", ")}. Use only the 
 
 Think through the whole job from start to finish, including things that are easy to forget: protection, demolition, disposal, inspections, patching where new meets old, cleanup. Leave out work this kind of job doesn't involve — a roofing job has no cabinets.
 
-Trade names are short and plain ("Plumbing", "Gutters"), and the same name may appear in more than one phase. Line items are specific things to price, with labor and material on separate lines (for example "Framing labor", "Wall lumber and sheathing"). Use LABOR, MATERIAL, or OTHER for fees, rentals and flat allowances. Usually one to five lines per trade. When one line is made of separate things the contractor would price or be billed for individually (a Title 5 line made of the confidential inspection and any repair), list them as its subLines; otherwise leave subLines empty. Do not include prices or quantities you weren't given.`;
+Trade names are short and plain ("Plumbing", "Gutters"), and the same name may appear in more than one phase. Line items are specific things to price, with labor and material on separate lines (for example "Framing labor", "Wall lumber and sheathing"). Use LABOR, MATERIAL, or OTHER for fees, rentals and flat allowances. A trade that is a single thing to price (a permit, dumpsters, a quoted package) gets exactly one line, named the same as the trade. Otherwise usually two to five lines. When one line is made of separate things the contractor would price or be billed for individually (a Title 5 line made of the confidential inspection and any repair), list them as its subLines; otherwise leave subLines empty. Do not include prices or quantities you weren't given.`;
 
 export function aiConfigured(): boolean {
   return Boolean(process.env.ANTHROPIC_API_KEY);

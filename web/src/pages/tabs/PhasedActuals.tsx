@@ -304,6 +304,11 @@ function PhaseDetail({
   );
 }
 
+// A trade's only line, named like the trade, with nothing under it.
+function isEcho(trade: JobTrade, line: JobTrade["lines"][number]): boolean {
+  return !line.hasSubs && !line.parentId && trade.lines.length === 1 && line.title.toLowerCase() === trade.name.toLowerCase();
+}
+
 // "left" while there's room in the estimate, "over" once there isn't.
 function Remaining({ estimate, spent }: { estimate: number; spent: number }) {
   if (!spent) return <span className="text-slate-500">Estimate {formatCents(estimate)}</span>;
@@ -431,16 +436,23 @@ function TradeBills({
 
       {lines.map((line) => (
         <div key={line.id} className={`border-t border-slate-100 py-2 pr-4 ${line.parentId ? "ml-5 border-l-2 border-l-slate-200 pl-3" : "pl-4"}`}>
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="min-w-0 text-sm text-slate-800">
-              {line.title}
-              {line.quoted && <span className="ml-2 text-xs font-semibold text-emerald-700">✓ Quote</span>}
-            </span>
-            <span className="shrink-0 text-sm font-medium text-slate-900">{line.totalSpentCents ? formatCents(line.totalSpentCents) : ""}</span>
-          </div>
-          <div className="text-right text-xs">
-            <Remaining estimate={line.totalCents} spent={line.totalSpentCents} />
-          </div>
+          {isEcho(trade, line) ? (
+            // The trade heading already says all of this.
+            line.quoted && <div className="text-xs font-semibold text-emerald-700">✓ Quote In</div>
+          ) : (
+            <>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="min-w-0 text-sm text-slate-800">
+                  {line.title}
+                  {line.quoted && <span className="ml-2 text-xs font-semibold text-emerald-700">✓ Quote In</span>}
+                </span>
+                <span className="shrink-0 text-sm font-medium text-slate-900">{line.totalSpentCents ? formatCents(line.totalSpentCents) : ""}</span>
+              </div>
+              <div className="text-right text-xs">
+                <Remaining estimate={line.totalCents} spent={line.totalSpentCents} />
+              </div>
+            </>
+          )}
           {line.bills.map((bill) => (
             <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
           ))}
