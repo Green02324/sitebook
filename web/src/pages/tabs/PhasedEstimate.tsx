@@ -136,6 +136,12 @@ export function PhasedEstimate() {
     }
   }
 
+  // The new name shows on this job only; draws stay tied to the phase.
+  function renamePhase(phase: PlanPhase) {
+    const name = prompt("Rename phase", phase.name)?.trim();
+    if (name && name !== phase.name) save(() => api.put<ProjectPlan>(`${base}/phases/${phase.id}`, { name }));
+  }
+
   async function saveToTemplate(typeName: string) {
     if (!pending) return;
     try {
@@ -237,16 +243,25 @@ export function PhasedEstimate() {
         const tools = editingPhase === phase.id;
         return (
           <div key={phase.id} className={card}>
-            <button
-              onClick={() => setOpen((o) => ({ ...o, [phase.id]: !isOpen }))}
-              className="flex w-full items-center justify-between gap-3 px-3 py-3 text-left sm:px-4"
-              aria-expanded={isOpen}
-            >
-              <span className="font-semibold text-slate-900">
-                {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
-              </span>
-              <span className="text-sm font-semibold text-slate-900">{formatCents(phase.priceCents)}</span>
-            </button>
+            <div className="flex items-center">
+              <button
+                onClick={() => setOpen((o) => ({ ...o, [phase.id]: !isOpen }))}
+                className="flex min-w-0 flex-1 items-center justify-between gap-3 px-3 py-3 text-left sm:px-4"
+                aria-expanded={isOpen}
+              >
+                <span className="min-w-0 font-semibold text-slate-900">
+                  {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
+                </span>
+                <span className="shrink-0 text-sm font-semibold text-slate-900">{formatCents(phase.priceCents)}</span>
+              </button>
+              {isOpen && !readOnly && (
+                <button onClick={() => renamePhase(phase)} aria-label={`Rename ${phase.name}`} title="Rename phase" className="shrink-0 p-3 text-indigo-600">
+                  <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4" />
+                  </svg>
+                </button>
+              )}
+            </div>
 
             {isOpen && (
               <div className="border-t border-slate-100 pb-3">
@@ -257,9 +272,9 @@ export function PhasedEstimate() {
                     <span className="text-right">Amount</span>
                   </div>
                 )}
-                {phase.trades.map((trade) => {
+                {phase.trades.map((trade, tradeIndex) => {
                   const own = ownLine(trade);
-                  const numbers = lineNumbers(trade);
+                  const numbers = lineNumbers(trade, tradeIndex + 1);
                   // With only its own line (or none), the trade row carries the
                   // figures and anything under it reads as a sub-line.
                   const compact = Boolean(own) || trade.lines.length === 0;
@@ -321,6 +336,7 @@ export function PhasedEstimate() {
                   const heading = (
                     <div className="flex min-w-0 items-center gap-1">
                       <span className="min-w-0 text-sm font-semibold text-slate-900">
+                        <span className="mr-2 font-semibold text-slate-500">{tradeIndex + 1}</span>
                         {trade.name}
                         {trade.sqft ? <span className="ml-2 text-xs font-normal text-slate-500">{trade.sqft.toLocaleString()} sq ft</span> : null}
                       </span>
@@ -416,10 +432,7 @@ export function PhasedEstimate() {
                         </button>
                         <button
                           className={smallBtn}
-                          onClick={() => {
-                            const name = prompt("Rename phase", phase.name)?.trim();
-                            if (name && name !== phase.name) save(() => api.put<ProjectPlan>(`${base}/phases/${phase.id}`, { name }));
-                          }}
+                          onClick={() => renamePhase(phase)}
                         >
                           Rename
                         </button>

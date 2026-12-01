@@ -138,9 +138,14 @@ function PhasedReport() {
             </div>
             {used.map((x) => {
               const diff = x.costCents - x.estimateCents;
+              const number = phase.trades.indexOf(x) + 1;
+              const numbers = lineNumbers(x, number);
               return (
                 <div key={x.categoryId} className="border-b border-slate-100 px-4 py-2 text-sm">
-                  <div className="text-slate-800">{x.name}</div>
+                  <div className="text-slate-800">
+                    <span className="mr-2 font-semibold text-slate-500">{number}</span>
+                    {x.name}
+                  </div>
                   <div className="flex flex-wrap justify-between gap-x-3 text-xs text-slate-500">
                     <span>Estimate {formatCents(x.estimateCents)}</span>
                     <span>Actual {formatCents(x.costCents)}</span>
@@ -153,7 +158,7 @@ function PhasedReport() {
                     .map((l) => (
                       <div key={l.id} className={`mt-1 flex justify-between gap-3 text-xs text-slate-600 ${l.depth === 2 ? "pl-11" : l.depth === 1 ? "pl-7" : "pl-3"}`}>
                         <span className="min-w-0">
-                          {lineNumbers(x).get(l.id)} {l.title}
+                          {numbers.get(l.id)} {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote In</span>}
                         </span>
                         <span className="shrink-0">

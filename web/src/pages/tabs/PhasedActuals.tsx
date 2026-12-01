@@ -114,6 +114,7 @@ export function PhasedActuals() {
         <CategoryBills
           key={`${phase.id}:${trade.categoryId}`}
           trade={trade}
+          number={phase.trades.indexOf(trade) + 1}
           readOnly={readOnly}
           onCost={() => setCost({ preset: { phaseId: phase.id, categoryId: trade.categoryId } })}
           onEditBill={(bill) => setCost({ entry: job.costs.find((c) => c.id === bill.id) })}
@@ -253,7 +254,10 @@ function CostsTab({
                       onClick={() => onOpen(phase.id, trade.categoryId)}
                       className="flex w-full items-center justify-between gap-3 border-b border-slate-100 py-3 pl-8 pr-4 text-left"
                     >
-                      <span className="min-w-0 text-sm text-slate-800">{trade.name}</span>
+                      <span className="min-w-0 text-sm text-slate-800">
+                        <span className="mr-2 font-semibold text-slate-500">{phase.trades.indexOf(trade) + 1}</span>
+                        {trade.name}
+                      </span>
                       <span className="flex items-center gap-3">
                         <Billed spent={trade.costCents} estimate={trade.estimateCents} />
                         <span className="text-slate-400">›</span>
@@ -535,19 +539,21 @@ function NextBill({ title, vendorHint, onSave }: { title: string; vendorHint: st
 // there's never more than one entry box on screen.
 function CategoryBills({
   trade,
+  number,
   readOnly,
   onCost,
   onEditBill,
   onQuickBill,
 }: {
   trade: JobTrade;
+  number: number;
   readOnly: boolean;
   onCost: () => void;
   onEditBill: (bill: JobBill) => void;
   onQuickBill: (lineId: string, amountCents: number, vendor: string) => Promise<void>;
 }) {
   const own = ownLine(trade);
-  const numbers = lineNumbers(trade);
+  const numbers = lineNumbers(trade, number);
   const listed = trade.lines.filter((l) => l.id !== own?.id);
   // A single thing to price needs no tap to get at its entry box.
   const [openId, setOpenId] = useState<string | null>(listed.length === 1 && !own ? listed[0].id : null);
@@ -586,7 +592,10 @@ function CategoryBills({
     <>
       <div ref={top} className={`${card} scroll-mt-12 px-4 py-3`}>
         <div className="flex items-center justify-between gap-3">
-          <h2 className="min-w-0 text-lg font-semibold text-slate-900">{trade.name}</h2>
+          <h2 className="min-w-0 text-lg font-semibold text-slate-900">
+            <span className="mr-2 font-semibold text-slate-500">{number}</span>
+            {trade.name}
+          </h2>
           <Billed spent={trade.costCents} estimate={trade.estimateCents} />
         </div>
         {trade.costCents > 0 && (
@@ -721,7 +730,9 @@ function CostModal({
   const [newCategory, setNewCategory] = useState("");
   const [item, setItem] = useState(entry?.item ?? "");
   const trades = job.phases.find((p) => p.id === phaseId)?.trades ?? [];
-  const lines = trades.find((t) => t.categoryId === categoryId)?.lines ?? [];
+  const chosen = trades.findIndex((t) => t.categoryId === categoryId);
+  const lines = trades[chosen]?.lines ?? [];
+  const numbers = trades[chosen] ? lineNumbers(trades[chosen], chosen + 1) : new Map<string, string>();
   const typing = categoryId === OTHER_CATEGORY;
 
   return (
@@ -780,9 +791,9 @@ function CostModal({
               disabled={!phaseId}
             >
               <option value="">—</option>
-              {trades.map((t) => (
+              {trades.map((t, i) => (
                 <option key={t.categoryId} value={t.categoryId}>
-                  {t.name}
+                  {i + 1}. {t.name}
                 </option>
               ))}
               <option value={OTHER_CATEGORY}>Other…</option>
@@ -811,7 +822,8 @@ function CostModal({
               <option value="">Not on the estimate</option>
               {lines.map((l) => (
                 <option key={l.id} value={l.id}>
-                  {"↳ ".repeat(l.depth) + l.title}
+                  {"↳ ".repeat(l.depth)}
+                  {numbers.get(l.id) ?? chosen + 1} {l.title}
                 </option>
               ))}
             </select>
@@ -862,9 +874,9 @@ function PaymentModal({
   const [listOpen, setListOpen] = useState(lineIds.length > 0);
   const [note, setNote] = useState(entry?.note ?? "");
   const phase = job.phases.find((p) => p.id === phaseId);
-  const lines = phase?.trades.flatMap((t) => {
-    const numbers = lineNumbers(t);
-    return t.lines.map((l) => ({ ...l, trade: t.name, number: numbers.get(l.id) }));
+  const lines = phase?.trades.flatMap((t, i) => {
+    const numbers = lineNumbers(t, i + 1);
+    return t.lines.map((l) => ({ ...l, trade: t.name, number: numbers.get(l.id) ?? String(i + 1) }));
   }) ?? [];
   const picked = lines.filter((l) => lineIds.includes(l.id));
   // Ticking a main line covers its sub-lines; count each only once.
@@ -927,8 +939,7 @@ function PaymentModal({
                       onChange={(e) => setLineIds((ids) => (e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id)))}
                     />
                     <span className="min-w-0 flex-1 text-sm text-slate-800">
-                      {l.number ? `${l.number} ` : ""}
-                      {l.title}
+                      {l.number} {l.title}
                       <span className="block text-xs text-slate-500">{l.trade}</span>
                     </span>
                     <span className="shrink-0 text-right text-xs text-slate-600">

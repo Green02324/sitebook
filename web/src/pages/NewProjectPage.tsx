@@ -310,6 +310,7 @@ export function NewProjectPage() {
               const keys = p.trades.map((t) => tradeKey(p.name, t.name));
               const on = keys.some((k) => !excluded.has(k));
               const position = chosen.findIndex((c) => c.name === p.name);
+              const kept = keys.filter((k) => !excluded.has(k));
               return (
                 <div key={p.name} className="rounded-lg border border-slate-200 bg-white">
                   <label className="flex items-center gap-3 bg-slate-50 px-4 py-2.5 font-semibold text-slate-900">
@@ -322,6 +323,7 @@ export function NewProjectPage() {
                       <label key={t.name} className="flex items-start gap-3 border-t border-slate-100 px-4 py-2">
                         <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0" checked={!excluded.has(key)} onChange={() => toggle([key], excluded.has(key))} />
                         <span className="min-w-0 text-sm text-slate-800">
+                          {!excluded.has(key) && <span className="mr-2 font-semibold text-slate-500">{kept.indexOf(key) + 1}</span>}
                           {t.name}
                           <span className="block text-xs text-slate-500">
                             {t.lines.map((l) => (l.subLines?.length ? `${l.title} (${l.subLines.map((x) => x.title).join(", ")})` : l.title)).join(" · ")}

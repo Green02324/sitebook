@@ -14,9 +14,10 @@ export function ownLine<L extends Line>(trade: { name: string; lines: L[] }): L 
   return mains.length === 1 && mains[0].title.toLowerCase() === trade.name.toLowerCase() ? mains[0] : undefined;
 }
 
-// "1", "1.1", "1.1.1" for the lines under a category, in the order shown. The
-// category's own line is its heading row, so it takes no number.
-export function lineNumbers(trade: { name: string; lines: Line[] }): Map<string, string> {
+// Categories are numbered 1, 2, 3 within their phase. Under category 2 the lines
+// read "2.1", "2.2", and their sub-lines "2.1.1". The category's own line is its
+// heading row, so it takes no number of its own.
+export function lineNumbers(trade: { name: string; lines: Line[] }, categoryNumber: number): Map<string, string> {
   const own = ownLine(trade);
   const counts: number[] = [];
   const numbers = new Map<string, string>();
@@ -25,7 +26,7 @@ export function lineNumbers(trade: { name: string; lines: Line[] }): Map<string,
     const level = Math.max(0, own ? line.depth - 1 : line.depth);
     counts[level] = (counts[level] ?? 0) + 1;
     counts.length = level + 1;
-    numbers.set(line.id, counts.join("."));
+    numbers.set(line.id, [categoryNumber, ...counts].join("."));
   }
   return numbers;
 }
