@@ -71,10 +71,10 @@ export function PhasedActuals() {
       <div className={`${card} p-4`}>
         <div className="grid grid-cols-3 gap-2 text-center">
           <Figure name="Client price" value={formatCents(t.priceCents)} />
-          <Figure name="Received" value={formatCents(t.receivedCents)} tone="text-emerald-700" />
+          <Figure name="Funds received" value={formatCents(t.receivedCents)} tone="text-emerald-700" />
           <Figure name="Still owed" value={formatCents(t.owedCents)} tone="text-amber-700" />
-          <Figure name="Costs paid" value={formatCents(t.costCents)} tone="text-rose-700" />
-          <Figure name="Cash position" value={signed(t.cashCents)} tone={tone(t.cashCents)} />
+          <Figure name="Billed" value={formatCents(t.costCents)} tone="text-rose-700" />
+          <Figure name={t.cashCents < 0 ? "Short" : "Still available"} value={formatCents(Math.abs(t.cashCents))} tone={tone(t.cashCents)} />
           <Figure name="Profit if no more costs" value={signed(t.projectedCents)} tone={tone(t.projectedCents)} />
         </div>
         {t.creditCents > 0 && <div className="mt-2 text-xs text-emerald-700">Client has paid {formatCents(t.creditCents)} more than the price.</div>}
@@ -103,19 +103,22 @@ export function PhasedActuals() {
                 <span className="font-semibold text-slate-900">
                   {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
                 </span>
-                <span className={`shrink-0 text-right text-sm font-semibold ${tone(phase.cashCents)}`}>
-                  {signed(phase.cashCents)}
-                  <span className="block text-xs font-normal text-slate-500">cash</span>
-                </span>
+                <span className="shrink-0 text-sm font-semibold text-slate-900">{formatCents(phase.priceCents)}</span>
               </span>
               <span className="mt-2 block h-1.5 overflow-hidden rounded-full bg-slate-200">
                 <span className="block h-full bg-emerald-400" style={{ width: `${paidShare}%` }} />
               </span>
-              <span className="mt-1 flex justify-between text-xs text-slate-500">
-                <span>
-                  Paid {formatCents(phase.paidCents)} of {formatCents(phase.priceCents)}
-                </span>
-                <span>Costs {formatCents(phase.costCents)}</span>
+              <span className="mt-1 block text-xs text-slate-500">
+                {phase.owedCents > 0 ? `Client still owes ${formatCents(phase.owedCents)}` : phase.priceCents > 0 ? "Client has paid this phase" : "Not priced"}
+              </span>
+              <span className="mt-2 grid grid-cols-3 gap-2 text-center">
+                <Figure name="Funds received" value={formatCents(phase.paidCents)} />
+                <Figure name="Billed" value={formatCents(phase.costCents)} />
+                <Figure
+                  name={phase.cashCents < 0 ? "Short" : "Still available"}
+                  value={formatCents(Math.abs(phase.cashCents))}
+                  tone={tone(phase.cashCents)}
+                />
               </span>
             </button>
 
@@ -283,8 +286,8 @@ function PhaseDetail({
           <span>{formatCents(phase.owedCents)}</span>
         </div>
         <div className="flex justify-between">
-          <span>Cash (paid in less costs)</span>
-          <span className={tone(phase.cashCents)}>{signed(phase.cashCents)}</span>
+          <span>{phase.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available"}</span>
+          <span className={tone(phase.cashCents)}>{formatCents(Math.abs(phase.cashCents))}</span>
         </div>
         <div className="flex justify-between">
           <span>Profit if no more costs</span>
@@ -422,7 +425,7 @@ function TradeBills({
         </div>
         <div className="flex flex-wrap justify-between gap-x-3 text-xs">
           <Remaining estimate={trade.estimateCents} spent={trade.costCents} />
-          <span className="text-emerald-700">Client paid in {formatCents(trade.paidCents)}</span>
+          <span className="text-emerald-700">Funds received {formatCents(trade.paidCents)}</span>
         </div>
         {(labor > 0 || material > 0) && (
           <div className="text-xs text-slate-500">

@@ -861,12 +861,12 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   b.row("Profit", formatCents(t.profitCents));
   b.row("Contingency", formatCents(t.contingencyCents));
   b.row("Client price", formatCents(t.priceCents), { bold: true });
-  b.row("Payments received", formatCents(t.receivedCents));
+  b.row("Funds received", formatCents(t.receivedCents));
   b.row("Client still owes", formatCents(t.owedCents));
   if (t.creditCents > 0) b.row("Paid beyond the price", formatCents(t.creditCents));
   b.row("Actual costs", formatCents(t.costCents));
   b.row("Cost over (under) estimate", formatCents(t.costCents - t.estimateCostCents));
-  b.row("Cash position (received less costs)", formatCents(t.cashCents), { bold: true });
+  b.row(t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available", formatCents(Math.abs(t.cashCents)), { bold: true });
   b.row("Profit if no more costs (price less costs)", formatCents(t.projectedCents), { bold: true });
 
   b.gap(8);

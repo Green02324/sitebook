@@ -90,12 +90,12 @@ function PhasedReport() {
         <Row name="Contingency" value={formatCents(t.contingencyCents)} />
         <Row name="Client price" value={formatCents(t.priceCents)} strong />
         <div className="my-1 border-t border-slate-200" />
-        <Row name="Payments received" value={formatCents(t.receivedCents)} />
+        <Row name="Funds received" value={formatCents(t.receivedCents)} />
         <Row name="Client still owes" value={formatCents(t.owedCents)} />
         <Row name="Actual costs" value={formatCents(t.costCents)} />
         <Row name={left < 0 ? "Over estimate" : done ? "Under estimate" : "Estimate left to spend"} value={formatCents(Math.abs(left))} />
         <div className="my-1 border-t border-slate-200" />
-        <Row name="Cash position" value={signed(t.cashCents)} strong />
+        <Row name={t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available"} value={formatCents(Math.abs(t.cashCents))} strong />
         <Row name="Profit if no more costs" value={signed(t.projectedCents)} strong />
       </div>
 
@@ -165,7 +165,7 @@ function PhasedReport() {
               );
             })}
             <div className="flex flex-col gap-1 px-4 py-3 text-xs">
-              <Row name="Paid by client" value={formatCents(phase.paidCents)} />
+              <Row name="Funds received" value={formatCents(phase.paidCents)} />
               <Row name="Actual costs" value={formatCents(phase.costCents)} />
               <Row name="Profit if no more costs" value={signed(phase.projectedCents)} strong />
             </div>
