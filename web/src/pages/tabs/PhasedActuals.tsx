@@ -1,17 +1,19 @@
 // Money actually spent and received on a phased job. Costs and payments are
-// separate tabs; costs drill down from phase to category to line.
+// separate tabs. Costs open phase, then category, then line, all on one page,
+// and each row has an "i" that pops up its bills, notes and actions.
 
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { api } from "../../api";
 import { useView, withViewParams } from "../../context/ViewContext";
 import { Modal } from "../../components/Modal";
+import { LineSheet, type LineValues } from "../../components/LineSheet";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import { formatDay, todayLocal } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
 import { lineNumbers, ownLine, underAny } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
-import type { Job, JobBill, JobCost, JobPayment, JobPhase, JobTrade } from "../../types";
+import type { Job, JobBill, JobCost, JobPayment, JobPhase, JobTrade, LineKind } from "../../types";
 
 const card = "rounded-lg border border-slate-200 bg-white";
 const field = "mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:text-sm";
@@ -19,6 +21,20 @@ const label = "text-sm font-medium text-slate-700";
 
 const signed = (cents: number) => (cents < 0 ? `-${formatCents(-cents)}` : formatCents(cents));
 const tone = (cents: number) => (cents < 0 ? "text-rose-700" : "text-emerald-700");
+
+type JobLine = JobTrade["lines"][number];
+
+// The numbered lines worth showing, and the ones nobody has priced or billed.
+function linesOf(trade: JobTrade) {
+  const own = ownLine(trade);
+  const listed = trade.lines.filter((l) => l.id !== own?.id);
+  const live = trade.lines.filter((l) => l.depth === 0 && (l.totalCents > 0 || l.totalSpentCents > 0 || l.fixedPriceCents !== null)).map((l) => l.id);
+  const used = listed.filter((l) => own || live.includes(l.id) || underAny(trade.lines, l, live));
+  return { own, listed, used };
+}
+
+// Line, sub-line, sub-sub-line: the third level takes nothing under it.
+const takesSubs = (trade: JobTrade, line: JobLine) => line.fixedPriceCents === null && line.depth + (ownLine(trade) ? 0 : 1) < 2;
 
 // What a new entry starts with when opened from a phase or trade.
 interface Preset {
@@ -40,24 +56,29 @@ export function PhasedActuals() {
   const { project, readOnly, tradesVersion } = useOutletContext<ProjectDetailContext>();
   const view = useView();
   const base = `/projects/${project.id}/job`;
+  const planBase = `/projects/${project.id}/plan`;
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cost, setCost] = useState<{ entry?: JobCost; preset?: Preset } | null>(null);
   const [payment, setPayment] = useState<{ entry?: JobPayment; preset?: Preset } | null>(null);
-  // Where you are lives in the address, so the phone's back gesture steps out
-  // of a category instead of leaving the page.
+  const [addingUnder, setAddingUnder] = useState<{ phaseId: string; categoryId: string; parent?: JobLine } | null>(null);
+  // Which phases and categories are folded open.
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  // The open card lives in the address, so the phone's back gesture closes it
+  // instead of leaving the page.
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
   const tab = params.get("tab") === "payments" ? "payments" : "costs";
-  const phaseId = params.get("phase");
-  const categoryId = params.get("cat");
 
-  useEffect(() => {
+  const load = () =>
     api
       .get<Job>(withViewParams(base, view))
       .then(setJob)
       .catch((e) => setError((e as Error).message));
+
+  useEffect(() => {
+    load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id, view.targetUserId, view.readOnly, tradesVersion]);
 
@@ -70,62 +91,30 @@ export function PhasedActuals() {
     }
   }
 
+  // A change to the estimate (a note or a new line), then the fresh figures.
+  async function changePlan(request: () => Promise<unknown>) {
+    setError(null);
+    try {
+      await request();
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   if (!job) return <div className="text-sm text-slate-500">{error ?? "Loading…"}</div>;
 
-  const phaseIndex = job.phases.findIndex((p) => p.id === phaseId);
+  const phaseIndex = job.phases.findIndex((p) => p.id === params.get("phase"));
   const phase = job.phases[phaseIndex];
-  const trade = phase?.trades.find((t) => t.categoryId === categoryId);
+  const trade = phase?.trades.find((t) => t.categoryId === params.get("cat"));
+  const line = trade?.lines.find((l) => l.id === params.get("line"));
 
-  const modals = (
-    <>
-      {cost && (
-        <CostModal
-          job={job}
-          {...cost}
-          onClose={() => setCost(null)}
-          onSubmit={async (body) => setJob(cost.entry ? await api.put<Job>(`${base}/costs/${cost.entry.id}`, body) : await api.post<Job>(`${base}/costs`, body))}
-        />
-      )}
-      {payment && (
-        <PaymentModal
-          job={job}
-          {...payment}
-          onClose={() => setPayment(null)}
-          onSubmit={async (body) =>
-            setJob(payment.entry ? await api.put<Job>(`${base}/payments/${payment.entry.id}`, body) : await api.post<Job>(`${base}/payments`, body))
-          }
-        />
-      )}
-    </>
-  );
-
-  // One category, on its own screen.
-  if (phase && trade) {
-    return (
-      <div className="flex flex-col gap-3">
-        <button
-          // Same step as the back gesture when we got here from the list.
-          onClick={() => (location.state?.fromList ? navigate(-1) : setParams({ open: phase.id }, { replace: true }))}
-          className="self-start py-1 text-sm font-medium text-indigo-600"
-        >
-          ‹ {phaseLabel(phaseIndex, phase.name)}
-        </button>
-        {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
-        <CategoryBills
-          key={`${phase.id}:${trade.categoryId}`}
-          trade={trade}
-          number={phase.trades.indexOf(trade) + 1}
-          readOnly={readOnly}
-          onCost={() => setCost({ preset: { phaseId: phase.id, categoryId: trade.categoryId } })}
-          onEditBill={(bill) => setCost({ entry: job.costs.find((c) => c.id === bill.id) })}
-          onQuickBill={async (lineId, amountCents, vendor) =>
-            setJob(await api.post<Job>(`${base}/costs`, { lineId, amountCents, vendor, date: todayLocal() }))
-          }
-        />
-        {modals}
-      </div>
-    );
-  }
+  const openCard = (phaseId: string, categoryId: string, lineId?: string) =>
+    setParams({ phase: phaseId, cat: categoryId, ...(lineId ? { line: lineId } : {}) }, { state: { fromList: true } });
+  // Same step as the back gesture when the card was opened from this page.
+  const closeCard = () => (location.state?.fromList ? navigate(-1) : setParams({}, { replace: true }));
+  // The card steps aside while one of these is up, and comes back after.
+  const busy = Boolean(cost || payment || addingUnder);
 
   return (
     <div className="flex flex-col gap-3">
@@ -149,12 +138,9 @@ export function PhasedActuals() {
         <CostsTab
           job={job}
           readOnly={readOnly}
-          startOpen={params.get("open")}
-          onOpen={(phase, category) => {
-            // Remember the open phase on the list's own history entry first.
-            setParams({ open: phase }, { replace: true });
-            setParams({ phase, cat: category }, { state: { fromList: true } });
-          }}
+          open={open}
+          setOpen={setOpen}
+          onInfo={openCard}
           onCost={(preset) => setCost({ preset })}
           onEdit={(entry) => setCost({ entry })}
           onDelete={(id) => remove(`/costs/${id}`, "Delete this cost?")}
@@ -168,7 +154,67 @@ export function PhasedActuals() {
           onDelete={(id) => remove(`/payments/${id}`, "Delete this payment?")}
         />
       )}
-      {modals}
+
+      {phase && trade && !busy && (
+        <ItemCard
+          key={`${phase.id}:${trade.categoryId}:${line?.id ?? ""}`}
+          phaseName={phaseLabel(phaseIndex, phase.name)}
+          trade={trade}
+          number={phase.trades.indexOf(trade) + 1}
+          line={line}
+          error={error}
+          readOnly={readOnly}
+          onClose={closeCard}
+          onEditBill={(bill) => setCost({ entry: job.costs.find((c) => c.id === bill.id) })}
+          onQuickBill={async (lineId, amountCents, vendor) =>
+            setJob(await api.post<Job>(`${base}/costs`, { lineId, amountCents, vendor, date: todayLocal() }))
+          }
+          onOtherBill={() => setCost({ preset: { phaseId: phase.id, categoryId: trade.categoryId } })}
+          onPay={(lineId) => setPayment({ preset: { phaseId: phase.id, categoryId: trade.categoryId, lineId } })}
+          onAddSub={(parent) => setAddingUnder({ phaseId: phase.id, categoryId: trade.categoryId, parent })}
+          onNote={(notes) =>
+            changePlan(() =>
+              line
+                ? api.put(`${planBase}/items/${line.id}`, { notes })
+                : api.put(`${planBase}/phases/${phase.id}/trades/${trade.categoryId}`, { notes }),
+            )
+          }
+        />
+      )}
+
+      {cost && (
+        <CostModal
+          job={job}
+          {...cost}
+          onClose={() => setCost(null)}
+          onSubmit={async (body) => setJob(cost.entry ? await api.put<Job>(`${base}/costs/${cost.entry.id}`, body) : await api.post<Job>(`${base}/costs`, body))}
+        />
+      )}
+      {payment && (
+        <PaymentModal
+          job={job}
+          {...payment}
+          onClose={() => setPayment(null)}
+          onSubmit={async (body) =>
+            setJob(payment.entry ? await api.put<Job>(`${base}/payments/${payment.entry.id}`, body) : await api.post<Job>(`${base}/payments`, body))
+          }
+        />
+      )}
+      {addingUnder && (
+        <LineSheet
+          heading="Add sub-line"
+          parentTitle={addingUnder.parent?.title}
+          // The first sub-line starts with the main line's figure, so it isn't lost.
+          startKind={addingUnder.parent?.kind as LineKind | undefined}
+          startCents={addingUnder.parent && !addingUnder.parent.hasSubs ? addingUnder.parent.amountCents : 0}
+          onClose={() => setAddingUnder(null)}
+          onSave={(values: LineValues) => {
+            const { phaseId, categoryId, parent } = addingUnder;
+            setOpen((o) => ({ ...o, [phaseId]: true, [`${phaseId}:${categoryId}`]: true }));
+            changePlan(() => api.post(`${planBase}/phases/${phaseId}/trades/${categoryId}/items`, { ...values, parentId: parent?.id }));
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -189,32 +235,37 @@ function Billed({ spent, estimate }: { spent: number; estimate: number }) {
   );
 }
 
+// The round "i", the same one the estimate uses.
+function InfoIcon() {
+  return (
+    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-indigo-400 text-xs font-bold italic text-indigo-600">i</span>
+  );
+}
+
 function CostsTab({
   job,
   readOnly,
-  startOpen,
-  onOpen,
+  open,
+  setOpen,
+  onInfo,
   onCost,
   onEdit,
   onDelete,
 }: {
   job: Job;
   readOnly: boolean;
-  startOpen: string | null;
-  onOpen: (phaseId: string, categoryId: string) => void;
+  open: Record<string, boolean>;
+  setOpen: (change: (o: Record<string, boolean>) => Record<string, boolean>) => void;
+  onInfo: (phaseId: string, categoryId: string, lineId?: string) => void;
   onCost: (preset: Preset) => void;
   onEdit: (entry: JobCost) => void;
   onDelete: (id: string) => void;
 }) {
-  const [open, setOpen] = useState<Record<string, boolean>>(startOpen ? { [startOpen]: true } : {});
-  // Categories with nothing estimated or billed stay out of the way.
+  // Categories and lines with nothing estimated or billed stay out of the way.
   const [showEmpty, setShowEmpty] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const t = job.totals;
-  const returnedTo = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    returnedTo.current?.scrollIntoView({ block: "center" });
-  }, []);
+  const toggle = (key: string) => setOpen((o) => ({ ...o, [key]: !o[key] }));
 
   return (
     <>
@@ -235,12 +286,8 @@ function CostsTab({
           const trades = showEmpty[phase.id] ? phase.trades : used;
           const empty = phase.trades.length - used.length;
           return (
-            <div key={phase.id} ref={phase.id === startOpen ? returnedTo : undefined}>
-              <button
-                onClick={() => setOpen((o) => ({ ...o, [phase.id]: !isOpen }))}
-                aria-expanded={isOpen}
-                className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
-              >
+            <div key={phase.id}>
+              <button onClick={() => toggle(phase.id)} aria-expanded={isOpen} className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left">
                 <span className="min-w-0 text-sm font-semibold text-slate-900">
                   {isOpen ? "▾" : "▸"} {phaseLabel(index, phase.name)}
                 </span>
@@ -248,26 +295,76 @@ function CostsTab({
               </button>
               {isOpen && (
                 <div className="border-t border-slate-100 bg-slate-50">
-                  {trades.map((trade) => (
-                    <button
-                      key={trade.categoryId}
-                      onClick={() => onOpen(phase.id, trade.categoryId)}
-                      className="flex w-full items-center justify-between gap-3 border-b border-slate-100 py-3 pl-8 pr-4 text-left"
-                    >
-                      <span className="min-w-0 text-sm text-slate-800">
-                        <span className="mr-2 font-semibold text-slate-500">{phase.trades.indexOf(trade) + 1}</span>
-                        {trade.name}
-                      </span>
-                      <span className="flex items-center gap-3">
-                        <Billed spent={trade.costCents} estimate={trade.estimateCents} />
-                        <span className="text-slate-400">›</span>
-                      </span>
-                    </button>
-                  ))}
+                  {trades.map((trade) => {
+                    const number = phase.trades.indexOf(trade) + 1;
+                    const numbers = lineNumbers(trade, number);
+                    const { listed, used: live } = linesOf(trade);
+                    const key = `${phase.id}:${trade.categoryId}`;
+                    const unfolded = listed.length > 0 && (open[key] ?? false);
+                    const lines = showEmpty[key] ? listed : live;
+                    const hidden = listed.length - live.length;
+                    return (
+                      <div key={trade.categoryId} className="border-b border-slate-100">
+                        <div className="flex items-center">
+                          {/* With nothing under it, the row opens the card itself. */}
+                          <button
+                            onClick={() => (listed.length ? toggle(key) : onInfo(phase.id, trade.categoryId))}
+                            aria-expanded={listed.length ? unfolded : undefined}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-3 py-3 pl-4 text-left"
+                          >
+                            <span className="min-w-0 text-sm text-slate-800">
+                              <span className="inline-block w-4 text-slate-400">{listed.length ? (unfolded ? "▾" : "▸") : ""}</span>
+                              <span className="mr-2 font-semibold text-slate-500">{number}</span>
+                              {trade.name}
+                            </span>
+                            <Billed spent={trade.costCents} estimate={trade.estimateCents} />
+                          </button>
+                          <button onClick={() => onInfo(phase.id, trade.categoryId)} aria-label={`Details for ${trade.name}`} className="shrink-0 p-3">
+                            <InfoIcon />
+                          </button>
+                        </div>
+                        {unfolded && (
+                          <div className="bg-white">
+                            {lines.map((line) => {
+                              const level = Math.max(1, (numbers.get(line.id)?.split(".").length ?? 2) - 1);
+                              return (
+                                <button
+                                  key={line.id}
+                                  onClick={() => onInfo(phase.id, trade.categoryId, line.id)}
+                                  aria-label={`Details for ${line.title}`}
+                                  className={`flex w-full items-center border-t border-slate-100 text-left ${level >= 3 ? "pl-20" : level === 2 ? "pl-16" : "pl-12"}`}
+                                >
+                                  <span className="flex min-w-0 flex-1 items-center justify-between gap-3 py-2.5">
+                                    <span className="min-w-0 text-sm text-slate-700">
+                                      <span className="mr-2 font-semibold text-slate-500">{numbers.get(line.id)}</span>
+                                      {line.title}
+                                      {line.quoted && <span className="ml-1 text-emerald-700" title="Quote In">✓</span>}
+                                    </span>
+                                    <Billed spent={line.totalSpentCents} estimate={line.totalCents} />
+                                  </span>
+                                  <span className="shrink-0 p-3">
+                                    <InfoIcon />
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {hidden > 0 && (
+                              <button
+                                onClick={() => setShowEmpty((x) => ({ ...x, [key]: !x[key] }))}
+                                className="w-full border-t border-slate-100 py-2 pl-12 text-left text-xs font-medium text-slate-600"
+                              >
+                                {showEmpty[key] ? "Hide unpriced lines" : `Show ${hidden} unpriced line${hidden > 1 ? "s" : ""}`}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                   {trades.length === 0 && <div className="py-3 pl-8 text-sm text-slate-500">Nothing estimated in this phase.</div>}
                   <div className="flex flex-wrap gap-x-5 py-2 pl-8 pr-4 text-xs font-medium">
                     {empty > 0 && (
-                      <button onClick={() => setShowEmpty((s) => ({ ...s, [phase.id]: !s[phase.id] }))} className="py-1 text-slate-600">
+                      <button onClick={() => setShowEmpty((x) => ({ ...x, [phase.id]: !x[phase.id] }))} className="py-1 text-slate-600">
                         {showEmpty[phase.id] ? "Hide unpriced" : `Show ${empty} unpriced`}
                       </button>
                     )}
@@ -467,10 +564,11 @@ function Figure({ name, value, tone: color }: { name: string; value: string; ton
   );
 }
 
-function BillRow({ bill, readOnly, onEdit }: { bill: JobBill; readOnly: boolean; onEdit: () => void }) {
+function BillRow({ bill, tag, readOnly, onEdit }: { bill: JobBill; tag?: string; readOnly: boolean; onEdit: () => void }) {
   return (
     <button disabled={readOnly} onClick={onEdit} className="flex w-full justify-between gap-3 py-1.5 text-left text-xs text-slate-600">
       <span className="min-w-0 truncate">
+        {tag && <span className="mr-1 font-semibold text-slate-500">{tag}</span>}
         {formatDay(bill.date)}
         {bill.vendor && ` · ${bill.vendor}`}
         {bill.item && ` · ${bill.item}`}
@@ -535,129 +633,163 @@ function NextBill({ title, vendorHint, onSave }: { title: string; vendorHint: st
   );
 }
 
-// A category's numbered lines, one row each. Only the line you tap opens, so
-// there's never more than one entry box on screen.
-function CategoryBills({
+// Everything about one category or line: where it stands, its bills, the next
+// bill, a client payment, a sub-line and your note.
+function ItemCard({
+  phaseName,
   trade,
   number,
+  line,
+  error,
   readOnly,
-  onCost,
+  onClose,
   onEditBill,
   onQuickBill,
+  onOtherBill,
+  onPay,
+  onAddSub,
+  onNote,
 }: {
+  phaseName: string;
   trade: JobTrade;
   number: number;
+  // Absent for the category's own card.
+  line?: JobLine;
+  error: string | null;
   readOnly: boolean;
-  onCost: () => void;
+  onClose: () => void;
   onEditBill: (bill: JobBill) => void;
   onQuickBill: (lineId: string, amountCents: number, vendor: string) => Promise<void>;
+  onOtherBill: () => void;
+  onPay: (lineId?: string) => void;
+  onAddSub: (parent?: JobLine) => void;
+  onNote: (notes: string) => void;
 }) {
   const own = ownLine(trade);
   const numbers = lineNumbers(trade, number);
-  const listed = trade.lines.filter((l) => l.id !== own?.id);
-  // A single thing to price needs no tap to get at its entry box.
-  const [openId, setOpenId] = useState<string | null>(listed.length === 1 && !own ? listed[0].id : null);
-  const [showAll, setShowAll] = useState(false);
-  const live = trade.lines.filter((l) => l.depth === 0 && (l.totalCents > 0 || l.totalSpentCents > 0 || l.fixedPriceCents !== null)).map((l) => l.id);
-  const used = listed.filter((l) => own || live.includes(l.id) || underAny(trade.lines, l, live));
-  const lines = showAll ? listed : used;
-  const hidden = listed.length - used.length;
-  const left = trade.estimateCents - trade.costCents;
-  const top = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    top.current?.scrollIntoView({ block: "nearest" });
-  }, []);
-
-  // Lines sit in from the category's name, and sub-lines further again.
-  const indent = (line: JobTrade["lines"][number]) => {
-    const level = own ? line.depth : line.depth + 1;
-    return level >= 3 ? "pl-16" : level === 2 ? "pl-12" : "pl-8";
+  // The line that bills typed here land on. A category without its own line has none.
+  const target = line ?? own;
+  const saved = (line ? line.notes : trade.notes) ?? "";
+  const [note, setNote] = useState(saved);
+  // A phone doesn't always blur the box when you close the card, so a changed
+  // note is also saved as the card goes away.
+  const draft = useRef(saved);
+  const sent = useRef(saved);
+  const send = useRef(onNote);
+  send.current = onNote;
+  const saveNote = () => {
+    if (draft.current === sent.current) return;
+    sent.current = draft.current;
+    send.current(draft.current);
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => saveNote, []);
 
-  const bills = (line: JobTrade["lines"][number]) => (
-    <>
-      {line.bills.map((bill) => (
-        <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
-      ))}
-      {line.hasSubs ? (
-        <div className="py-1 text-xs text-slate-500">Add bills on its sub-lines.</div>
-      ) : (
-        !readOnly && (
-          // The same supplier usually sends the next bill too.
-          <NextBill
-            title={line.title}
-            vendorHint={line.bills[line.bills.length - 1]?.vendor ?? ""}
-            onSave={(amountCents, vendor) => onQuickBill(line.id, amountCents, vendor)}
-          />
-        )
-      )}
-    </>
-  );
+  const estimate = line ? line.totalCents : trade.estimateCents;
+  const spent = line ? line.totalSpentCents : trade.costCents;
+  const price = line ? line.totalPriceCents : trade.priceCents;
+  const paid = line ? line.totalPaidCents : trade.paidCents;
+  const left = estimate - spent;
+  const agreed = line?.fixedPriceCents ?? null;
+
+  // A line shows its own bills; a category shows everything billed in it.
+  const bills = line
+    ? line.bills.map((bill) => ({ bill, tag: undefined as string | undefined }))
+    : [
+        ...trade.lines.flatMap((l) => l.bills.map((bill) => ({ bill, tag: numbers.get(l.id) }))),
+        ...trade.otherBills.map((bill) => ({ bill, tag: undefined as string | undefined })),
+      ];
+
+  const changeOrders = trade.lines.some((l) => l.fixedPriceCents !== null);
+  // Costs logged under something never estimated have no estimate to add to.
+  const onEstimate = trade.lines.length > 0;
+  const canAddSub = line ? takesSubs(trade, line) : onEstimate && !changeOrders && (!own || takesSubs(trade, own));
+  const canNote = line ? agreed === null : onEstimate;
+  const action = "rounded-md border border-slate-300 px-3 py-2.5 text-sm font-semibold";
 
   return (
-    <>
-      <div ref={top} className={`${card} scroll-mt-12 px-4 py-3`}>
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="min-w-0 text-lg font-semibold text-slate-900">
-            <span className="mr-2 font-semibold text-slate-500">{number}</span>
-            {trade.name}
-          </h2>
-          <Billed spent={trade.costCents} estimate={trade.estimateCents} />
+    <Modal title={line ? `${numbers.get(line.id) ?? number} ${line.title}` : `${number} ${trade.name}`} onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <div className="text-xs text-slate-500">
+          {phaseName}
+          {line && ` · ${trade.name}`}
+          {line?.quoted && <span className="text-emerald-700"> · ✓ Quote In</span>}
         </div>
-        {trade.costCents > 0 && (
-          <div className={`text-right text-xs ${left < 0 ? "font-semibold text-rose-700" : "text-slate-500"}`}>
-            {short(Math.abs(left))} {left < 0 ? "over" : "left"}
-          </div>
-        )}
-      </div>
 
-      <div className={`${card} divide-y divide-slate-100`}>
-        {own && (!own.hasSubs || own.bills.length > 0) && <div className="px-4 py-3">{bills(own)}</div>}
-        {lines.map((line) => {
-          const isOpen = openId === line.id;
-          return (
-            <div key={line.id} className={isOpen ? "bg-slate-50" : ""}>
-              <button
-                onClick={() => setOpenId(isOpen ? null : line.id)}
-                aria-expanded={isOpen}
-                className={`flex w-full items-center justify-between gap-3 py-3 pr-4 text-left ${
-                  indent(line)
-                }`}
-              >
-                <span className="min-w-0 text-sm text-slate-800">
-                  <span className="mr-2 font-semibold text-slate-500">{numbers.get(line.id)}</span>
-                  {line.title}
-                  {line.quoted && <span className="ml-1 text-emerald-700" title="Quote In">✓</span>}
-                </span>
-                <Billed spent={line.totalSpentCents} estimate={line.totalCents} />
-              </button>
-              {isOpen && <div className={`pb-3 pr-4 ${indent(line)}`}>{bills(line)}</div>}
-            </div>
-          );
-        })}
-        {trade.otherBills.length > 0 && (
-          <div className="px-4 py-3">
-            <div className="text-sm font-medium text-slate-800">Not on the estimate</div>
-            {trade.otherBills.map((bill) => (
-              <BillRow key={bill.id} bill={bill} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
-            ))}
-          </div>
-        )}
-      </div>
+        <div className="grid grid-cols-3 gap-2 rounded-md bg-slate-50 px-2 py-3 text-center">
+          <Figure name="Estimate" value={short(estimate)} />
+          <Figure name="Billed" value={short(spent)} tone={left < 0 ? "text-rose-700" : undefined} />
+          <Figure name={left < 0 ? "Over" : "Left"} value={short(Math.abs(left))} tone={left < 0 ? "text-rose-700" : "text-emerald-700"} />
+        </div>
+        <div className="-mt-1 text-xs text-slate-600">
+          Client has paid {short(paid)} of {short(price)}
+          {agreed !== null && " (change order)"}
+        </div>
 
-      <div className="flex flex-wrap gap-x-5 text-sm font-medium">
-        {hidden > 0 && (
-          <button onClick={() => setShowAll((v) => !v)} className="py-1 text-slate-600">
-            {showAll ? "Hide unpriced lines" : `Show ${hidden} unpriced line${hidden > 1 ? "s" : ""}`}
-          </button>
-        )}
+        {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
+
+        <div>
+          <div className={label}>Bills</div>
+          {bills.map(({ bill, tag }) => (
+            <BillRow key={bill.id} bill={bill} tag={tag} readOnly={readOnly} onEdit={() => onEditBill(bill)} />
+          ))}
+          {bills.length === 0 && <div className="py-1 text-xs text-slate-500">No bills yet.</div>}
+          {target?.hasSubs ? (
+            <div className="py-1 text-xs text-slate-500">New bills go on its sub-lines.</div>
+          ) : target ? (
+            !readOnly && (
+              // The same supplier usually sends the next bill too.
+              <NextBill
+                title={target.title}
+                vendorHint={target.bills[target.bills.length - 1]?.vendor ?? ""}
+                onSave={(amountCents, vendor) => onQuickBill(target.id, amountCents, vendor)}
+              />
+            )
+          ) : (
+            onEstimate && <div className="py-1 text-xs text-slate-500">To add a bill for a line, tap that line.</div>
+          )}
+          {!line && !readOnly && (
+            <button onClick={onOtherBill} className="py-1 text-xs font-medium text-indigo-600">
+              + Bill not on the estimate
+            </button>
+          )}
+        </div>
+
         {!readOnly && (
-          <button onClick={onCost} className="py-1 text-indigo-600">
-            + Bill not on the estimate
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={() => onPay(target?.id)} className={`${action} text-emerald-700 ${canAddSub ? "" : "col-span-2"}`}>
+              Record payment
+            </button>
+            {canAddSub && (
+              <button onClick={() => onAddSub(target)} className={`${action} text-indigo-600`}>
+                + Add sub-line
+              </button>
+            )}
+          </div>
         )}
+
+        {!line && own?.notes && <div className="whitespace-pre-line text-xs text-amber-700">{own.notes}</div>}
+        {canNote &&
+          (readOnly ? (
+            saved && <div className="whitespace-pre-line text-sm text-slate-600">{saved}</div>
+          ) : (
+            <label className={label}>
+              Notes (only you see these)
+              <textarea
+                value={note}
+                onChange={(e) => {
+                  draft.current = e.target.value;
+                  setNote(e.target.value);
+                }}
+                onBlur={saveNote}
+                rows={3}
+                className={field}
+              />
+              <span className="mt-1 block text-xs font-normal text-slate-500">Saves when you tap away or close the card.</span>
+            </label>
+          ))}
       </div>
-    </>
+    </Modal>
   );
 }
 
@@ -874,7 +1006,7 @@ function PaymentModal({
   const [lineIds, setLineIds] = useState<string[]>(() =>
     chosenLines(
       job.phases.find((p) => p.id === (entry?.phaseId ?? preset?.phaseId)),
-      entry ?? { categoryId: preset?.categoryId },
+      entry ?? { categoryId: preset?.categoryId, lineIds: preset?.lineId ? [preset.lineId] : undefined },
     ),
   );
   const [listOpen, setListOpen] = useState(lineIds.length > 0);

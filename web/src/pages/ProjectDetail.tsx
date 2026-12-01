@@ -39,8 +39,10 @@ export function ProjectDetail() {
 
   // Which child tab is showing, read from the URL rather than tracked in
   // state so a direct link or a back/forward step stays in sync.
-  const activeTab: "estimate" | "actuals" | "comparison" | "reports" = location.pathname.endsWith("/reports")
+  const activeTab: "estimate" | "change-orders" | "actuals" | "comparison" | "reports" = location.pathname.endsWith("/reports")
     ? "reports"
+    : location.pathname.endsWith("/change-orders")
+    ? "change-orders"
     : location.pathname.endsWith("/actuals")
     ? "actuals"
     : location.pathname.endsWith("/comparison")
@@ -95,7 +97,7 @@ export function ProjectDetail() {
 
   const prefix = basePath(view.readOnly, view.targetUserId);
   const tabClass = ({ isActive }: { isActive: boolean }) =>
-    `border-b-2 px-1 pb-2 text-sm font-medium ${isActive ? "border-indigo-600 text-indigo-600" : "border-transparent text-slate-500 hover:text-slate-700"}`;
+    `whitespace-nowrap border-b-2 pb-2 text-xs font-medium sm:px-1 sm:text-sm ${isActive ? "border-indigo-600 text-indigo-600" : "border-transparent text-slate-500 hover:text-slate-700"}`;
 
   const outletContext: ProjectDetailContext = { project, categories, reloadCategories: loadCategories, readOnly: view.readOnly, tradesVersion };
 
@@ -116,7 +118,7 @@ export function ProjectDetail() {
           <ProjectInfoLine project={project} />
         </div>
         <div className="flex flex-wrap gap-2">
-          {activeTab === "reports" || (activeTab === "actuals" && project.isPhased) ? null : activeTab === "actuals" ? (
+          {activeTab === "reports" || activeTab === "change-orders" || (activeTab === "actuals" && project.isPhased) ? null : activeTab === "actuals" ? (
             <NavLink
               to={`${prefix}/projects/${projectId}/report`}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -159,10 +161,15 @@ export function ProjectDetail() {
         </div>
       </div>
 
-      <div className="flex gap-4 border-b border-slate-200 sm:gap-6">
+      <div className="flex justify-between gap-2 overflow-x-auto border-b border-slate-200 sm:justify-start sm:gap-6">
         <NavLink to="estimate" className={tabClass}>
           Estimator
         </NavLink>
+        {project.isPhased && (
+          <NavLink to="change-orders" className={tabClass}>
+            Change Orders
+          </NavLink>
+        )}
         <NavLink to="actuals" className={tabClass}>
           Actuals
         </NavLink>

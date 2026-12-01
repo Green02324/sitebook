@@ -11,7 +11,6 @@ import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
 import { LineSheet, type LineValues } from "../../components/LineSheet";
 import { ChangeOrderSheet } from "../../components/ChangeOrderSheet";
-import { formatDay } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
 import { lineNumbers, ownLine } from "../../lib/lines";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
@@ -96,8 +95,8 @@ export function PhasedEstimate() {
   const [newPhase, setNewPhase] = useState("");
   const [sheet, setSheet] = useState<{ phase: PlanPhase; trade: PlanTrade } | null>(null);
   const [editingSchedule, setEditingSchedule] = useState(false);
-  // "new" while creating one.
-  const [changeOrder, setChangeOrder] = useState<ChangeOrder | "new" | null>(null);
+  // Opened from the line a change order owns.
+  const [changeOrder, setChangeOrder] = useState<ChangeOrder | null>(null);
   // `parent` is set when adding a sub-line under it.
   const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine; parent?: PlanLine } | null>(null);
   // Whether the client's copy shows a price per phase; remembered on this device.
@@ -155,18 +154,6 @@ export function PhasedEstimate() {
       setError((e as Error).message);
     }
     setPending(null);
-  }
-
-  async function openChangeOrderPdf(id: string) {
-    const tab = window.open("", "_blank");
-    try {
-      const url = URL.createObjectURL(await fetchBlob(withViewParams(`/projects/${project.id}/change-orders/${id}/pdf`, view)));
-      if (tab) tab.location.href = url;
-      else window.location.href = url;
-    } catch (e) {
-      tab?.close();
-      setError((e as Error).message);
-    }
   }
 
   async function openClientPdf() {
@@ -494,46 +481,6 @@ export function PhasedEstimate() {
         </form>
       )}
 
-      {(plan.changeOrders.length > 0 || !readOnly) && (
-        <>
-          <div className="flex items-center justify-between gap-3">
-            <h2 className="text-lg font-semibold text-slate-900">Change orders</h2>
-            {!readOnly && (
-              <button onClick={() => setChangeOrder("new")} disabled={plan.phases.length === 0} className={smallBtn}>
-                Create change order
-              </button>
-            )}
-          </div>
-          {plan.changeOrders.length > 0 && (
-            <div className={`${card} divide-y divide-slate-100`}>
-              {plan.changeOrders.map((o) => (
-                <div key={o.id} className="px-4 py-3">
-                  <div className="flex justify-between gap-3">
-                    <span className="text-sm font-semibold text-slate-900">{o.code}</span>
-                    <span className="text-sm font-semibold text-slate-900">{formatCents(o.priceCents)}</span>
-                  </div>
-                  <div className="whitespace-pre-line text-sm text-slate-700">{o.description}</div>
-                  <div className="text-xs text-slate-500">
-                    {formatDay(o.date)} · {dueLabel(plan.phases, o.phaseId)} · due{" "}
-                    {o.timing === "SIGNING" ? "on signing" : o.timing === "END" ? "at end of job" : `before ${dueLabel(plan.phases, o.duePhaseId)}`}
-                  </div>
-                  <div className="mt-1 flex gap-5 text-sm font-medium">
-                    <button onClick={() => openChangeOrderPdf(o.id)} className="py-1 text-indigo-600">
-                      Print form to sign
-                    </button>
-                    {!readOnly && (
-                      <button onClick={() => setChangeOrder(o)} className="py-1 text-slate-600">
-                        Edit
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </>
-      )}
-
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-slate-900">Payment schedule</h2>
         {!readOnly && (
@@ -664,21 +611,16 @@ export function PhasedEstimate() {
       {changeOrder && (
         <ChangeOrderSheet
           plan={plan}
-          order={changeOrder === "new" ? undefined : changeOrder}
+          order={changeOrder}
           onClose={() => setChangeOrder(null)}
           onSave={async (body) => {
-            const url = `/projects/${project.id}/change-orders`;
-            setPlan(changeOrder === "new" ? await api.post<ProjectPlan>(url, body) : await api.put<ProjectPlan>(`${url}/${changeOrder.id}`, body));
+            setPlan(await api.put<ProjectPlan>(`/projects/${project.id}/change-orders/${changeOrder.id}`, body));
             reloadCategories();
           }}
-          onDelete={
-            changeOrder === "new"
-              ? undefined
-              : async () => {
-                  setPlan(await api.delete<ProjectPlan>(`/projects/${project.id}/change-orders/${changeOrder.id}`));
-                  reloadCategories();
-                }
-          }
+          onDelete={async () => {
+            setPlan(await api.delete<ProjectPlan>(`/projects/${project.id}/change-orders/${changeOrder.id}`));
+            reloadCategories();
+          }}
         />
       )}
 
