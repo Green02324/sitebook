@@ -78,6 +78,11 @@ router.delete(
       res.status(409).json({ error: "This has amounts entered against it. Remove those first." });
       return;
     }
+    const lines = await prisma.transaction.findMany({ where: { categoryId: existing.id, mode: "ESTIMATE" }, select: { id: true } });
+    if (await prisma.changeOrder.count({ where: { projectId: req.project!.id, lineId: { in: lines.map((l) => l.id) } } })) {
+      res.status(409).json({ error: "This holds change orders. Move or delete them first." });
+      return;
+    }
     await prisma.$transaction([
       prisma.transaction.deleteMany({ where: { categoryId: existing.id } }),
       prisma.category.delete({ where: { id: existing.id } }),

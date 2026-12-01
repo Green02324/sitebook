@@ -351,6 +351,19 @@ class PdfBuilder {
     }
   }
 
+  // A line to sign on, with a shorter one for the date beside it.
+  signature(label: string) {
+    this.ensureSpace(MARGIN + 50);
+    this.y -= 30;
+    const right = PAGE_SIZE[0] - MARGIN;
+    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: right - 150, y: this.y }, thickness: 0.7, color: INK });
+    this.page.drawLine({ start: { x: right - 130, y: this.y }, end: { x: right, y: this.y }, thickness: 0.7, color: INK });
+    this.y -= 13;
+    this.page.drawText(this.safe(label), { x: MARGIN, y: this.y, size: 10, font: this.font, color: MUTED });
+    this.page.drawText("Date", { x: right - 130, y: this.y, size: 10, font: this.font, color: MUTED });
+    this.y -= 12;
+  }
+
   // Label plus right-aligned columns; only the last column is coloured.
   compareRow(label: string, values: string[], color: ReturnType<typeof rgb>, bold = false) {
     this.ensureSpace();
@@ -794,7 +807,9 @@ export interface ClientEstimateData {
   // Names only, plus a price per phase when the contractor chose to show it.
   // There is never any per-line money here.
   phases: { number: number; name: string; trades: string[]; priceCents: number | null }[];
+  // The original scope's price; change orders are added under it.
   totalCents: number;
+  changeOrders: { code: string; description: string; priceCents: number }[];
 }
 
 // What the client sees: the scope, phase by phase, and one price.
@@ -827,6 +842,73 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
   b.gap(10);
   b.rule();
   b.row("Total project price", formatCents(data.totalCents), { bold: true });
+  if (data.changeOrders.length > 0) {
+    b.gap(8);
+    b.subheading("Change orders");
+    for (const o of data.changeOrders) {
+      b.row(o.code, formatCents(o.priceCents), { bold: true });
+      b.paragraph(o.description);
+    }
+    b.rule();
+    b.row("Total with change orders", formatCents(data.totalCents + data.changeOrders.reduce((s, o) => s + o.priceCents, 0)), { bold: true });
+  }
+  return b.save();
+}
+
+export interface ChangeOrderData {
+  code: string;
+  projectName: string;
+  jobNumber: string | null;
+  contractorName: string;
+  clientNames: string[];
+  address: string | null;
+  date: string;
+  phase: string;
+  description: string;
+  dueWhen: string;
+  // Client prices only: cost and profit never appear on this form.
+  originalCents: number;
+  earlierCents: number;
+  priceCents: number;
+}
+
+// The form the client signs to approve added work.
+export async function buildChangeOrderPdf(data: ChangeOrderData): Promise<Uint8Array> {
+  const b = await PdfBuilder.create();
+
+  b.heading(`Change Order ${data.code}`);
+  b.text(data.projectName, { size: 13, color: INK });
+  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
+  b.text(`Contractor: ${data.contractorName}`);
+  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
+  if (data.address) b.text(data.address);
+  b.text(`Date: ${data.date}`);
+
+  b.gap(8);
+  b.subheading("Description of change");
+  b.text(data.phase, { size: 10 });
+  for (const line of data.description.split(/\r?\n/)) if (line.trim()) b.remark(line, INK);
+
+  b.gap(8);
+  b.subheading("Price and payment");
+  b.row("Price of this change", formatCents(data.priceCents), { bold: true });
+  b.row("Payment due", data.dueWhen);
+
+  b.gap(8);
+  b.subheading("Contract total");
+  b.row("Original contract price", formatCents(data.originalCents));
+  b.row("Earlier change orders", formatCents(data.earlierCents));
+  b.row("This change order", formatCents(data.priceCents));
+  b.rule();
+  b.row("New contract total", formatCents(data.originalCents + data.earlierCents + data.priceCents), { bold: true });
+
+  b.gap(14);
+  b.remark(
+    "By signing below, the client approves the change described above and agrees to pay the price shown on the terms shown. All other terms of the original agreement stay the same.",
+    INK,
+  );
+  for (const name of data.clientNames.length ? data.clientNames : [""]) b.signature(name ? `Client signature: ${name}` : "Client signature");
+  b.signature(`Contractor signature: ${data.contractorName}`);
   return b.save();
 }
 
@@ -942,6 +1024,15 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     b.row(`${phase.name}: profit if no more costs`, formatCents(phase.projectedCents));
   }
   if (t.unassignedCostCents > 0) b.row("Costs not assigned to a phase", formatCents(t.unassignedCostCents), { bold: true });
+
+  if (job.changeOrders.length > 0) {
+    b.gap(10);
+    b.subheading("Change orders");
+    for (const o of job.changeOrders) {
+      b.row(`${o.code}  (cost ${formatCents(o.costCents)})`, formatCents(o.priceCents), { bold: true });
+      b.paragraph(o.description);
+    }
+  }
 
   b.gap(10);
   b.subheading("Payments received");

@@ -110,6 +110,9 @@ model Project {
   extraContacts        Json?
   phases               ProjectPhase[]
   milestones           PaymentMilestone[]
+  changeOrders         ChangeOrder[]
+  // Last change order number handed out; never reused, even after a delete.
+  changeOrderCount     Int                @default(0)
 
   @@index([userId, createdAt])
 }
@@ -358,6 +361,27 @@ model PaymentMilestone {
   sortOrder   Int
 
   @@index([projectId])
+}
+
+// Added scope agreed after the estimate. Its cost is an ordinary estimate line;
+// the price is what the client agreed to, with no further markup, and it falls
+// due on its own terms rather than inside the draw schedule.
+model ChangeOrder {
+  id          String   @id @default(cuid())
+  projectId   String
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  number      Int
+  // The estimate line that carries the cost (and so the phase it belongs to).
+  lineId      String
+  date        DateTime @db.Date
+  description String
+  priceCents  Int
+  // "SIGNING", "BEFORE_PHASE" or "END"
+  timing      String
+  duePhaseId  String?
+  createdAt   DateTime @default(now())
+
+  @@unique([projectId, number])
 }
 
 // A reusable project template: [{ name: phase, trades: [names] }].

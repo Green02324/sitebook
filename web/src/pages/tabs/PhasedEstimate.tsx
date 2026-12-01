@@ -10,11 +10,13 @@ import { TradeAdder } from "../../components/TradeAdder";
 import { TradeSheet } from "../../components/TradeSheet";
 import { ScheduleEditor } from "../../components/ScheduleEditor";
 import { LineSheet, type LineValues } from "../../components/LineSheet";
+import { ChangeOrderSheet } from "../../components/ChangeOrderSheet";
+import { formatDay } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
 import { lineNumbers, ownLine } from "../../lib/lines";
 import { centsToInputValue, formatCents, parseMoney } from "../../lib/money";
 import type { ProjectDetailContext } from "../ProjectDetail";
-import type { PlanLine, PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
+import type { ChangeOrder, PlanLine, PlanMilestone, PlanPhase, PlanTrade, ProjectPlan, TemplatesResponse } from "../../types";
 
 const card = "rounded-lg border border-slate-200 bg-white";
 const field = "w-full rounded-md border border-slate-300 px-3 py-2 text-base sm:py-1.5 sm:text-sm";
@@ -94,6 +96,8 @@ export function PhasedEstimate() {
   const [newPhase, setNewPhase] = useState("");
   const [sheet, setSheet] = useState<{ phase: PlanPhase; trade: PlanTrade } | null>(null);
   const [editingSchedule, setEditingSchedule] = useState(false);
+  // "new" while creating one.
+  const [changeOrder, setChangeOrder] = useState<ChangeOrder | "new" | null>(null);
   // `parent` is set when adding a sub-line under it.
   const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine; parent?: PlanLine } | null>(null);
   // Whether the client's copy shows a price per phase; remembered on this device.
@@ -153,6 +157,18 @@ export function PhasedEstimate() {
     setPending(null);
   }
 
+  async function openChangeOrderPdf(id: string) {
+    const tab = window.open("", "_blank");
+    try {
+      const url = URL.createObjectURL(await fetchBlob(withViewParams(`/projects/${project.id}/change-orders/${id}/pdf`, view)));
+      if (tab) tab.location.href = url;
+      else window.location.href = url;
+    } catch (e) {
+      tab?.close();
+      setError((e as Error).message);
+    }
+  }
+
   async function openClientPdf() {
     const tab = window.open("", "_blank");
     try {
@@ -181,7 +197,12 @@ export function PhasedEstimate() {
 
   const { totals } = plan;
   const scheduled = plan.milestones.reduce((sum, m) => sum + m.dueCents, 0);
-  const gap = totals.priceCents - scheduled;
+  // Draws cover the original price; change orders carry their own due date.
+  const drawPrice = totals.priceCents - totals.changePriceCents;
+  const gap = drawPrice - scheduled;
+  // Profit and contingency are set on the original scope only.
+  const baseTotals = { ...totals, linesCents: totals.linesCents - totals.changeCostCents, priceCents: drawPrice };
+  const changeProfit = totals.changePriceCents - totals.changeCostCents;
   const dueAt = (m: PlanMilestone) =>
     m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
   const payments = [...plan.milestones].sort((a, b) => dueAt(a) - dueAt(b));
@@ -211,8 +232,8 @@ export function PhasedEstimate() {
             label="Profit"
             bps={plan.profitBps}
             fixedCents={plan.profitFixedCents}
-            effectiveCents={totals.profitCents}
-            totals={totals}
+            effectiveCents={totals.profitCents - changeProfit}
+            totals={baseTotals}
             disabled={readOnly}
             onPercent={(profitBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { profitBps }))}
             onAmount={(profitFixedCents) => save(() => api.put<ProjectPlan>(`${base}/settings`, { profitFixedCents }))}
@@ -222,7 +243,7 @@ export function PhasedEstimate() {
             bps={plan.contingencyBps}
             fixedCents={plan.contingencyFixedCents}
             effectiveCents={totals.contingencyCents}
-            totals={totals}
+            totals={baseTotals}
             disabled={readOnly}
             onPercent={(contingencyBps) => save(() => api.put<ProjectPlan>(`${base}/settings`, { contingencyBps }))}
             onAmount={(contingencyFixedCents) => save(() => api.put<ProjectPlan>(`${base}/settings`, { contingencyFixedCents }))}
@@ -305,6 +326,7 @@ export function PhasedEstimate() {
                       <MoneyInput cents={line.amountCents} label={`${trade.name} ${line.title}`} onSave={(amountCents) => update(line, { amountCents })} />
                     );
                   const note = (text: string | null) => text && <div className="mt-1 whitespace-pre-line text-xs text-amber-700">{text}</div>;
+                  const changeFor = (line: PlanLine) => plan.changeOrders.find((o) => o.id === line.changeOrderId);
                   const row = (line: PlanLine) => {
                     // Each level steps in from the one above: 1.1 under category 1,
                     // then 1.1.1. Under the trade's own line, depth 1 is level one.
@@ -321,12 +343,14 @@ export function PhasedEstimate() {
                                 <span className="mr-1 font-semibold text-slate-500">{numbers.get(line.id)}</span>
                                 {line.title}
                               </span>
-                              <span className="block text-xs text-slate-500">{KIND_LABELS[line.kind]}</span>
+                              <span className="block text-xs text-slate-500">
+                                {line.changeOrderId ? `Client pays ${formatCents(line.fixedPriceCents ?? 0)}` : KIND_LABELS[line.kind]}
+                              </span>
                             </span>
-                            {info(line.title, () => setLineFor({ phase, trade, line }))}
+                            {info(line.title, () => (line.changeOrderId ? setChangeOrder(changeFor(line) ?? null) : setLineFor({ phase, trade, line })))}
                           </div>
-                          {quote(line)}
-                          {amount(line)}
+                          {line.changeOrderId ? <span /> : quote(line)}
+                          {line.changeOrderId ? <span className="text-right text-sm text-slate-700">{formatCents(line.totalCents)}</span> : amount(line)}
                         </div>
                         {note(line.notes)}
                       </div>
@@ -470,6 +494,46 @@ export function PhasedEstimate() {
         </form>
       )}
 
+      {(plan.changeOrders.length > 0 || !readOnly) && (
+        <>
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-slate-900">Change orders</h2>
+            {!readOnly && (
+              <button onClick={() => setChangeOrder("new")} disabled={plan.phases.length === 0} className={smallBtn}>
+                Create change order
+              </button>
+            )}
+          </div>
+          {plan.changeOrders.length > 0 && (
+            <div className={`${card} divide-y divide-slate-100`}>
+              {plan.changeOrders.map((o) => (
+                <div key={o.id} className="px-4 py-3">
+                  <div className="flex justify-between gap-3">
+                    <span className="text-sm font-semibold text-slate-900">{o.code}</span>
+                    <span className="text-sm font-semibold text-slate-900">{formatCents(o.priceCents)}</span>
+                  </div>
+                  <div className="whitespace-pre-line text-sm text-slate-700">{o.description}</div>
+                  <div className="text-xs text-slate-500">
+                    {formatDay(o.date)} · {dueLabel(plan.phases, o.phaseId)} · due{" "}
+                    {o.timing === "SIGNING" ? "on signing" : o.timing === "END" ? "at end of job" : `before ${dueLabel(plan.phases, o.duePhaseId)}`}
+                  </div>
+                  <div className="mt-1 flex gap-5 text-sm font-medium">
+                    <button onClick={() => openChangeOrderPdf(o.id)} className="py-1 text-indigo-600">
+                      Print form to sign
+                    </button>
+                    {!readOnly && (
+                      <button onClick={() => setChangeOrder(o)} className="py-1 text-slate-600">
+                        Edit
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
       <div className="flex items-center justify-between">
         <h2 className="text-lg font-semibold text-slate-900">Payment schedule</h2>
         {!readOnly && (
@@ -501,9 +565,14 @@ export function PhasedEstimate() {
         ))}
         {plan.milestones.length === 0 && <span className="block px-4 py-4 text-sm text-slate-500">No payments scheduled.</span>}
       </button>
-      {plan.milestones.length > 0 && gap !== 0 && totals.priceCents > 0 && (
+      {plan.changeOrders.length > 0 && (
+        <div className="-mt-1 text-xs text-slate-500">
+          Change orders are collected separately, on top of these: {formatCents(totals.changePriceCents)}.
+        </div>
+      )}
+      {plan.milestones.length > 0 && gap !== 0 && drawPrice > 0 && (
         <div className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          Payments total {formatCents(scheduled)}, which is {formatCents(Math.abs(gap))} {gap > 0 ? "short of" : "more than"} the client price.
+          Payments total {formatCents(scheduled)}, which is {formatCents(Math.abs(gap))} {gap > 0 ? "short of" : "more than"} the {plan.changeOrders.length > 0 ? "original price" : "client price"}.
         </div>
       )}
 
@@ -592,9 +661,30 @@ export function PhasedEstimate() {
         />
       )}
 
+      {changeOrder && (
+        <ChangeOrderSheet
+          plan={plan}
+          order={changeOrder === "new" ? undefined : changeOrder}
+          onClose={() => setChangeOrder(null)}
+          onSave={async (body) => {
+            const url = `/projects/${project.id}/change-orders`;
+            setPlan(changeOrder === "new" ? await api.post<ProjectPlan>(url, body) : await api.put<ProjectPlan>(`${url}/${changeOrder.id}`, body));
+            reloadCategories();
+          }}
+          onDelete={
+            changeOrder === "new"
+              ? undefined
+              : async () => {
+                  setPlan(await api.delete<ProjectPlan>(`/projects/${project.id}/change-orders/${changeOrder.id}`));
+                  reloadCategories();
+                }
+          }
+        />
+      )}
+
       {editingSchedule && (
         <ScheduleEditor
-          plan={{ ...plan, milestones: payments }}
+          plan={{ ...plan, milestones: payments, totals: baseTotals }}
           phases={plan.phases}
           onClose={() => setEditingSchedule(false)}
           onSave={(body) => save(() => api.put<ProjectPlan>(`${base}/schedule`, body))}

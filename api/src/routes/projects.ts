@@ -10,6 +10,7 @@ import categoriesRouter from "./categories";
 import transactionsRouter from "./transactions";
 import planRouter, { loadPlan } from "./plan";
 import jobRouter from "./job";
+import changeOrdersRouter from "./changeOrders";
 import { parseOutline } from "../lib/outline";
 import type { Prisma, ProjectStatus } from "@prisma/client";
 
@@ -502,6 +503,7 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
 
 router.use("/:id/plan", planRouter);
 router.use("/:id/job", jobRouter);
+router.use("/:id/change-orders", changeOrdersRouter);
 router.use("/:id/categories", categoriesRouter);
 router.use("/:id/transactions", transactionsRouter);
 

@@ -231,7 +231,7 @@ function CostsTab({
       <div className={`${card} divide-y divide-slate-200`}>
         {job.phases.map((phase, index) => {
           const isOpen = open[phase.id] ?? false;
-          const used = phase.trades.filter((x) => x.estimateCents > 0 || x.costCents > 0);
+          const used = phase.trades.filter((x) => x.estimateCents > 0 || x.costCents > 0 || x.priceCents > 0);
           const trades = showEmpty[phase.id] ? phase.trades : used;
           const empty = phase.trades.length - used.length;
           return (
@@ -395,7 +395,7 @@ function PaymentsTab({
 
       {job.schedule.length > 0 && (
         <>
-          <h2 className="mt-1 text-base font-semibold text-slate-900">Draws</h2>
+          <h2 className="mt-1 text-base font-semibold text-slate-900">{job.changeOrders.length > 0 ? "Draws and change orders" : "Draws"}</h2>
           <div className={`${card} divide-y divide-slate-100`}>
             {job.schedule.map((s) => {
               const paid = s.dueCents > 0 && s.receivedCents >= s.dueCents;
@@ -558,7 +558,7 @@ function CategoryBills({
   // A single thing to price needs no tap to get at its entry box.
   const [openId, setOpenId] = useState<string | null>(listed.length === 1 && !own ? listed[0].id : null);
   const [showAll, setShowAll] = useState(false);
-  const live = trade.lines.filter((l) => l.depth === 0 && (l.totalCents > 0 || l.totalSpentCents > 0)).map((l) => l.id);
+  const live = trade.lines.filter((l) => l.depth === 0 && (l.totalCents > 0 || l.totalSpentCents > 0 || l.fixedPriceCents !== null)).map((l) => l.id);
   const used = listed.filter((l) => own || live.includes(l.id) || underAny(trade.lines, l, live));
   const lines = showAll ? listed : used;
   const hidden = listed.length - used.length;

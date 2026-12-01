@@ -128,7 +128,7 @@ function PhasedReport() {
 
       <h2 className="mt-2 text-lg font-semibold text-slate-900">By phase and category</h2>
       {job.phases.map((phase, index) => {
-        const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
+        const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents || x.priceCents);
         if (used.length === 0 && !phase.costCents) return null;
         return (
           <div key={phase.id} className={card}>

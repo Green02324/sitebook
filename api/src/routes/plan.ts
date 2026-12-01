@@ -24,8 +24,22 @@ function wholeCents(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2_000_000_000;
 }
 
+// The category change order lines are filed under in their phase.
+export const CHANGE_ORDERS = "Change Orders";
+
+export const changeOrderCode = (jobNumber: string | null, number: number) => (jobNumber ? `${jobNumber}-CO${number}` : `CO${number}`);
+
+// Lines owned by a change order are only edited through it.
+const isChangeLine = async (projectId: string, lineIds: string[]) =>
+  (await prisma.changeOrder.count({ where: { projectId, lineId: { in: lineIds } } })) > 0;
+
+const hasChangeOrders = async (projectId: string, where: { phaseId: string; categoryId?: string }) => {
+  const rows = await prisma.transaction.findMany({ where: { projectId, mode: "ESTIMATE", ...where }, select: { id: true } });
+  return rows.length > 0 && isChangeLine(projectId, rows.map((r) => r.id));
+};
+
 export async function loadPlan(projectId: string) {
-  const [project, phases, lines, milestones] = await Promise.all([
+  const [project, phases, lines, milestones, orders] = await Promise.all([
     prisma.project.findUniqueOrThrow({ where: { id: projectId } }),
     prisma.projectPhase.findMany({
       where: { projectId },
@@ -37,10 +51,14 @@ export async function loadPlan(projectId: string) {
       orderBy: [{ sortOrder: { sort: "asc", nulls: "last" } }, { createdAt: "asc" }],
     }),
     prisma.paymentMilestone.findMany({ where: { projectId }, orderBy: { sortOrder: "asc" } }),
+    prisma.changeOrder.findMany({ where: { projectId }, orderBy: { number: "asc" } }),
   ]);
+  const orderByLine = new Map(orders.map((o) => [o.lineId, o]));
 
   const phaseViews = phases.map((phase) => {
-    const trades = phase.trades.map((t) => {
+    // Change orders sit after the original categories, so those keep their numbers.
+    const links = [...phase.trades].sort((a, b) => Number(a.category.name === CHANGE_ORDERS) - Number(b.category.name === CHANGE_ORDERS));
+    const trades = links.map((t) => {
       const flat = lines
         .filter((l) => l.phaseId === phase.id && l.categoryId === t.categoryId)
         .map((l) => ({
@@ -51,6 +69,9 @@ export async function loadPlan(projectId: string) {
           notes: l.notes,
           quoted: l.quoted,
           parentId: l.parentLineId as string | null,
+          changeOrderId: orderByLine.get(l.id)?.id ?? null,
+          // A change order line is priced by agreement, not marked up.
+          fixedPriceCents: orderByLine.get(l.id)?.priceCents ?? null,
         }));
       // Each line followed by everything under it (sub-lines, then their
       // sub-sub-lines), with the full total of its branch.
@@ -72,7 +93,21 @@ export async function loadPlan(projectId: string) {
       };
     });
     const linesCents = trades.reduce((s, t) => s + t.totalCents, 0);
-    return { id: phase.id, name: phase.name, trades, ...priceFor(linesCents, project.profitBps, project.contingencyBps) };
+    const changes = trades.flatMap((t) => t.lines).filter((l) => l.fixedPriceCents !== null);
+    const changeCostCents = changes.reduce((s, l) => s + l.amountCents, 0);
+    const changePriceCents = changes.reduce((s, l) => s + (l.fixedPriceCents ?? 0), 0);
+    // Profit and contingency are worked on the original scope only.
+    const baseCostCents = linesCents - changeCostCents;
+    return {
+      id: phase.id,
+      name: phase.name,
+      trades,
+      ...priceFor(baseCostCents, project.profitBps, project.contingencyBps),
+      linesCents,
+      baseCostCents,
+      changeCostCents,
+      changePriceCents,
+    };
   });
 
   // A flat profit or contingency figure replaces its percentage, split by each
@@ -81,22 +116,54 @@ export async function loadPlan(projectId: string) {
     if (fixed === null || fixed === undefined) return;
     const shares = shareOut(
       fixed,
-      phaseViews.map((p) => p.linesCents),
+      phaseViews.map((p) => p.baseCostCents),
     );
     phaseViews.forEach((p, i) => {
       p[key] = shares[i];
-      p.priceCents = p.linesCents + p.profitCents + p.contingencyCents;
+      p.priceCents = p.baseCostCents + p.profitCents + p.contingencyCents;
     });
   };
   split(project.profitFixedCents, "profitCents");
   split(project.contingencyFixedCents, "contingencyCents");
 
-  const total = (key: "linesCents" | "profitCents" | "contingencyCents" | "priceCents") => phaseViews.reduce((s, p) => s + p[key], 0);
-  const suggested = suggestPayments(milestones, phaseViews);
+  // Then each change order adds its agreed price; what it clears over cost is profit.
+  for (const p of phaseViews) {
+    p.priceCents += p.changePriceCents;
+    p.profitCents += p.changePriceCents - p.changeCostCents;
+  }
+
+  const total = (key: "linesCents" | "profitCents" | "contingencyCents" | "priceCents" | "changeCostCents" | "changePriceCents") =>
+    phaseViews.reduce((s, p) => s + p[key], 0);
+  // The draws cover the original price; change orders are billed separately.
+  const drawPhases = phaseViews.map((p) => ({ id: p.id, priceCents: p.priceCents - p.changePriceCents }));
+  const suggested = suggestPayments(milestones, drawPhases);
   const byPercent = percentAmounts(
     milestones.map((m) => m.percentBps ?? 0),
-    total("priceCents"),
+    total("priceCents") - total("changePriceCents"),
   );
+
+  const placed = new Map(
+    phaseViews.flatMap((p) => p.trades.flatMap((t) => t.lines.map((l) => [l.id, { phaseId: p.id, costCents: l.amountCents }] as const))),
+  );
+  const changeOrders = orders.flatMap((o) => {
+    const line = placed.get(o.lineId);
+    if (!line) return [];
+    return [
+      {
+        id: o.id,
+        number: o.number,
+        code: changeOrderCode(project.jobNumber, o.number),
+        date: o.date.toISOString().slice(0, 10),
+        description: o.description,
+        priceCents: o.priceCents,
+        costCents: line.costCents,
+        lineId: o.lineId,
+        phaseId: line.phaseId,
+        timing: o.timing,
+        duePhaseId: o.duePhaseId,
+      },
+    ];
+  });
 
   return {
     profitBps: project.profitBps,
@@ -112,7 +179,10 @@ export async function loadPlan(projectId: string) {
       profitCents: total("profitCents"),
       contingencyCents: total("contingencyCents"),
       priceCents: total("priceCents"),
+      changeCostCents: total("changeCostCents"),
+      changePriceCents: total("changePriceCents"),
     },
+    changeOrders,
     milestones: milestones.map((m, i) => ({
       percentBps: m.percentBps,
       // What this payment comes to, however the schedule is written.
@@ -244,6 +314,10 @@ router.delete(
       res.status(404).json({ error: "Phase not found" });
       return;
     }
+    if (await hasChangeOrders(req.project!.id, { phaseId: phase.id })) {
+      res.status(409).json({ error: "This phase has change orders. Move or delete them first." });
+      return;
+    }
     await prisma.$transaction([
       prisma.transaction.deleteMany({ where: { phaseId: phase.id, mode: "ESTIMATE" } }),
       prisma.projectPhase.delete({ where: { id: phase.id } }),
@@ -312,6 +386,10 @@ router.delete(
       res.status(404).json({ error: "Category not found" });
       return;
     }
+    if (await hasChangeOrders(req.project!.id, { phaseId: found.phase.id, categoryId: req.params.categoryId })) {
+      res.status(409).json({ error: "This holds change orders. Move or delete them first." });
+      return;
+    }
     await prisma.$transaction([
       prisma.transaction.deleteMany({ where: { phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" } }),
       prisma.phaseTrade.delete({ where: { id: found.link.id } }),
@@ -356,6 +434,10 @@ router.post(
           where: { id: parentId, projectId: req.project!.id, phaseId: found.phase.id, categoryId: req.params.categoryId, mode: "ESTIMATE" },
         })
       : null;
+    if (parent && (await isChangeLine(req.project!.id, [parent.id]))) {
+      res.status(409).json({ error: "A change order line can't take sub-lines" });
+      return;
+    }
     // Line, sub-line, sub-sub-line and no further.
     const above = parent?.parentLineId ? await prisma.transaction.findFirst({ where: { id: parent.parentLineId, projectId: req.project!.id } }) : null;
     if (parentId && (!parent || above?.parentLineId)) {
@@ -391,6 +473,10 @@ router.put(
       res.status(400).json({ error: data });
       return;
     }
+    if (await isChangeLine(req.project!.id, [req.params.itemId])) {
+      res.status(409).json({ error: "Edit this under Change orders" });
+      return;
+    }
     // A line with sub-lines totals them; it takes no amount of its own.
     if (data.amountCents !== undefined && (await prisma.transaction.count({ where: { parentLineId: req.params.itemId, projectId: req.project!.id } }))) {
       delete data.amountCents;
@@ -407,6 +493,10 @@ router.delete(
     const projectId = req.project!.id;
     const children = await prisma.transaction.findMany({ where: { projectId, mode: "ESTIMATE", parentLineId: req.params.itemId }, select: { id: true } });
     const family = [req.params.itemId, ...children.map((c) => c.id)];
+    if (await isChangeLine(projectId, family)) {
+      res.status(409).json({ error: "Delete this under Change orders" });
+      return;
+    }
     await prisma.transaction.deleteMany({
       where: { projectId, mode: "ESTIMATE", OR: [{ id: { in: family } }, { parentLineId: { in: family } }] },
     });
@@ -561,11 +651,13 @@ router.get(
         .map((p, i) => ({
           number: i + 1,
           name: p.name,
-          trades: p.trades.filter((t) => t.totalCents > 0).map((t) => t.name),
-          priceCents: showPhaseCosts ? p.priceCents : null,
+          // A category carrying only change orders is listed with them below.
+          trades: p.trades.filter((t) => t.lines.some((l) => l.fixedPriceCents === null && l.amountCents > 0)).map((t) => t.name),
+          priceCents: showPhaseCosts ? p.priceCents - p.changePriceCents : null,
         }))
         .filter((p) => p.trades.length > 0),
-      totalCents: plan.totals.priceCents,
+      totalCents: plan.totals.priceCents - plan.totals.changePriceCents,
+      changeOrders: plan.changeOrders.map((o) => ({ code: o.code, description: o.description, priceCents: o.priceCents })),
     });
 
     const safeName = project.name.replace(/[^a-z0-9-_ ]/gi, "");

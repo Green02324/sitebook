@@ -312,6 +312,9 @@ export interface PlanLine {
   parentId: string | null;
   // 0 for a line, 1 for a sub-line, 2 for a sub-sub-line.
   depth: number;
+  // Set on the line a change order owns; its price is agreed, not marked up.
+  changeOrderId: string | null;
+  fixedPriceCents: number | null;
   hasSubs: boolean;
   totalCents: number;
 }
@@ -338,6 +341,23 @@ export interface PlanPhase {
   profitCents: number;
   contingencyCents: number;
   priceCents: number;
+  // The part of the price that comes from change orders.
+  changePriceCents: number;
+}
+
+export interface ChangeOrder {
+  id: string;
+  number: number;
+  // Job number and change order number, e.g. 2026-001-CO1.
+  code: string;
+  date: string;
+  description: string;
+  priceCents: number;
+  costCents: number;
+  lineId: string;
+  phaseId: string;
+  timing: "SIGNING" | "BEFORE_PHASE" | "END";
+  duePhaseId: string | null;
 }
 
 export interface PlanMilestone {
@@ -360,7 +380,15 @@ export interface ProjectPlan {
   typeNames: string[];
   drawMode: "AMOUNT" | "PERCENT";
   phases: PlanPhase[];
-  totals: { linesCents: number; profitCents: number; contingencyCents: number; priceCents: number };
+  totals: {
+    linesCents: number;
+    profitCents: number;
+    contingencyCents: number;
+    priceCents: number;
+    changeCostCents: number;
+    changePriceCents: number;
+  };
+  changeOrders: ChangeOrder[];
   milestones: PlanMilestone[];
 }
 
@@ -465,6 +493,7 @@ export interface Job {
     unassignedCostCents: number;
   };
   schedule: { id: string; label: string; dueWhen: string; dueCents: number; receivedCents: number }[];
+  changeOrders: ChangeOrder[];
   phases: JobPhase[];
   costs: JobCost[];
   payments: JobPayment[];

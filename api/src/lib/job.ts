@@ -24,14 +24,15 @@ export async function loadJob(projectId: string) {
   const partLabel: string[] = [];
   for (const phase of plan.phases) {
     const parts = phase.trades.flatMap((t) =>
-      t.lines.map((l) => ({ categoryId: t.categoryId, part: l.id, kind: l.kind, label: l.title, cost: l.amountCents })),
+      t.lines.map((l) => ({ categoryId: t.categoryId, part: l.id, kind: l.kind, label: l.title, cost: l.amountCents, fixed: l.fixedPriceCents })),
     );
+    // A change order keeps its agreed price; the rest of the phase is shared by cost.
     const priced = shareOut(
-      phase.priceCents,
-      parts.map((p) => p.cost),
+      phase.priceCents - phase.changePriceCents,
+      parts.map((p) => (p.fixed === null ? p.cost : 0)),
     );
     parts.forEach((p, i) => {
-      buckets.push({ phaseId: phase.id, categoryId: p.categoryId, part: p.part, kind: p.kind, priceCents: priced[i] });
+      buckets.push({ phaseId: phase.id, categoryId: p.categoryId, part: p.part, kind: p.kind, priceCents: p.fixed ?? priced[i] });
       partLabel.push(p.label);
     });
   }
@@ -147,10 +148,14 @@ export async function loadJob(projectId: string) {
   const received = payments.reduce((s, p) => s + p.amountCents, 0);
 
   // The draws in the order they fall due, each filled from money received.
-  const position = (m: (typeof plan.milestones)[number]) =>
+  // Change orders are payments of their own, after any draw due at the same time.
+  const position = (m: { timing: string; phaseId: string | null }) =>
     m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
   let unapplied = received;
-  const schedule = [...plan.milestones]
+  const schedule = [
+    ...plan.milestones,
+    ...plan.changeOrders.map((o) => ({ id: o.id, label: `Change order ${o.code}`, timing: o.timing, phaseId: o.duePhaseId, dueCents: o.priceCents })),
+  ]
     .sort((a, b) => position(a) - position(b))
     .map((m) => {
       const got = Math.min(unapplied, m.dueCents);
@@ -171,6 +176,7 @@ export async function loadJob(projectId: string) {
 
   const result = {
     schedule,
+    changeOrders: plan.changeOrders,
     totals: {
       estimateCostCents: plan.totals.linesCents,
       profitCents: plan.totals.profitCents,
