@@ -591,8 +591,7 @@ const KINDS = [
   ["OTHER", "Other"],
 ] as const;
 
-// An actual bill, for lumber, a sub's labor or anything else. It clears after
-// saving, ready for the next one.
+// An actual bill, for lumber, a sub's labor or anything else.
 function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: string; onSave: (body: object) => Promise<void> }) {
   const [chosen, setChosen] = useState(start);
   const [amount, setAmount] = useState("");
@@ -629,12 +628,9 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
             kind: set ?? picked,
             ...(other ? { item: what.trim() } : { lineId: target.value, note: what.trim() }),
           });
-          setAmount("");
-          setVendor("");
-          setWhat("");
+          // Saved: the card closes, so the button stays off until it's gone.
         } catch (err) {
           setError((err as Error).message);
-        } finally {
           setSaving(false);
         }
       }}
@@ -807,7 +803,16 @@ function ItemCard({
           {bills.length === 0 && <div className="py-1 text-xs text-slate-500">No bills yet.</div>}
         </div>
 
-        {!readOnly && <BillForm targets={targets} start={start} onSave={onAddBill} />}
+        {!readOnly && (
+          <BillForm
+            targets={targets}
+            start={start}
+            onSave={async (body) => {
+              await onAddBill(body);
+              onClose();
+            }}
+          />
+        )}
 
         {!readOnly && (
           <div className="flex flex-col gap-2">
