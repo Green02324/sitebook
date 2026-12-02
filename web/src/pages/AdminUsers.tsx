@@ -269,7 +269,63 @@ export function AdminUsers() {
       {loading ? (
         <div className="text-sm text-slate-500">Loading…</div>
       ) : (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <>
+        {/* On a phone each person is a card, so "View" is right there instead of
+            off the edge of a sideways-scrolling table. */}
+        <div className="flex flex-col gap-3 sm:hidden">
+          {users.map((u) => (
+            <div key={u.id} className="rounded-lg border border-slate-200 bg-white p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className={`font-semibold text-slate-900 ${u.deactivatedAt ? "text-slate-400 line-through" : ""}`}>
+                    {u.name}
+                    {u.deactivatedAt && (
+                      <span className="ml-2 rounded-sm bg-slate-200 px-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600 no-underline">Off</span>
+                    )}
+                  </div>
+                  <div className="truncate text-sm text-slate-600">{u.email}</div>
+                  <div className="mt-1 text-xs text-slate-500">
+                    {u.projectCount} {u.projectCount === 1 ? "project" : "projects"} · joined {new Date(u.createdAt).toLocaleDateString()}
+                  </div>
+                </div>
+                {!canManage && <span className="shrink-0 text-xs font-medium text-slate-500">{ROLE_LABELS[u.role]}</span>}
+              </div>
+              <Link
+                to={`/admin/users/${u.id}/dashboard`}
+                className="mt-3 block rounded-md bg-indigo-600 py-2.5 text-center text-sm font-semibold text-white"
+              >
+                View {u.name.split(" ")[0]}'s account
+              </Link>
+              {canManage && (
+                <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-slate-100 pt-3">
+                  <select
+                    value={u.role}
+                    onChange={(e) => handleRoleChange(u, e.target.value as Role)}
+                    aria-label={`Role for ${u.name}`}
+                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+                  >
+                    {(Object.keys(ROLE_LABELS) as Role[]).map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_LABELS[r]}
+                      </option>
+                    ))}
+                  </select>
+                  <button onClick={() => setEditingUser(u)} className="text-xs font-medium text-indigo-600">
+                    Edit
+                  </button>
+                  <button onClick={() => handleResetPassword(u)} disabled={resettingId === u.id} className="text-xs font-medium text-amber-700 disabled:opacity-50">
+                    {resettingId === u.id ? "Resetting…" : "Reset password"}
+                  </button>
+                  <button onClick={() => handleToggleActive(u)} className="text-xs font-medium text-slate-600">
+                    {u.deactivatedAt ? "Reactivate" : "Deactivate"}
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden overflow-x-auto rounded-lg border border-slate-200 bg-white sm:block">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
               <tr>
@@ -337,6 +393,7 @@ export function AdminUsers() {
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <StorageCard />
