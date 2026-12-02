@@ -262,7 +262,8 @@ function CostsTab({
   const [showEmpty, setShowEmpty] = useState<Record<string, boolean>>({});
   const [showAll, setShowAll] = useState(false);
   const t = job.totals;
-  const toggle = (key: string) => setOpen((o) => ({ ...o, [key]: !o[key] }));
+  // Everything starts unfolded; tapping a heading folds it away.
+  const toggle = (key: string) => setOpen((o) => ({ ...o, [key]: !(o[key] ?? true) }));
 
   return (
     <>
@@ -278,7 +279,7 @@ function CostsTab({
 
       <div className={`${card} divide-y divide-slate-200`}>
         {job.phases.map((phase, index) => {
-          const isOpen = open[phase.id] ?? false;
+          const isOpen = open[phase.id] ?? true;
           const used = phase.trades.filter((x) => x.estimateCents > 0 || x.costCents > 0 || x.priceCents > 0);
           const trades = showEmpty[phase.id] ? phase.trades : used;
           const empty = phase.trades.length - used.length;
@@ -297,7 +298,7 @@ function CostsTab({
                     const numbers = lineNumbers(trade, number);
                     const { listed, used: live } = linesOf(trade);
                     const key = `${phase.id}:${trade.categoryId}`;
-                    const unfolded = listed.length > 0 && (open[key] ?? false);
+                    const unfolded = listed.length > 0 && (open[key] ?? true);
                     const lines = showEmpty[key] ? listed : live;
                     const hidden = listed.length - live.length;
                     return (

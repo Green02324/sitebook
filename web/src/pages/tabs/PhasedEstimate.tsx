@@ -281,7 +281,8 @@ export function PhasedEstimate() {
       {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}
 
       {plan.phases.map((phase, index) => {
-        const isOpen = open[phase.id] ?? index === 0;
+        // Every phase starts open.
+        const isOpen = open[phase.id] ?? true;
         const tools = editingPhase === phase.id;
         return (
           <div key={phase.id} className={card}>
