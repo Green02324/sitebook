@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../api";
 import { BackLink } from "../components/BackLink";
@@ -6,7 +6,7 @@ import { centsToInputValue, toCents } from "../lib/money";
 import type { User } from "../types";
 
 export function Profile() {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const [name, setName] = useState(user?.name ?? "");
   const [email, setEmail] = useState(user?.email ?? "");
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? "");
@@ -18,6 +18,34 @@ export function Profile() {
   const [savingRate, setSavingRate] = useState(false);
   const [rateMessage, setRateMessage] = useState<string | null>(null);
   const [rateError, setRateError] = useState<string | null>(null);
+
+  const [company, setCompany] = useState({
+    companyName: user?.companyName ?? "",
+    companyAddress: user?.companyAddress ?? "",
+    companyPhone: user?.companyPhone ?? "",
+    hicNumber: user?.hicNumber ?? "",
+    cslNumber: user?.cslNumber ?? "",
+  });
+  const [companyMessage, setCompanyMessage] = useState<string | null>(null);
+  const [companyError, setCompanyError] = useState<string | null>(null);
+
+  // The wording that prints on client estimates and contracts. Until it's
+  // edited, the standard text shows (and keeps improving with the app).
+  const [defaults, setDefaults] = useState<{ estimate: string; contract: string } | null>(null);
+  const [estimateText, setEstimateText] = useState(user?.estimateTerms ?? "");
+  const [contractText, setContractText] = useState(user?.contractTerms ?? "");
+  const [termsMessage, setTermsMessage] = useState<string | null>(null);
+  const [termsError, setTermsError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .get<{ estimate: string; contract: string }>("/users/me/default-terms")
+      .then((d) => {
+        setDefaults(d);
+        setEstimateText((t) => t || d.estimate);
+        setContractText((t) => t || d.contract);
+      })
+      .catch(() => {});
+  }, []);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -62,6 +90,38 @@ export function Profile() {
       setRateError((err as Error).message);
     } finally {
       setSavingRate(false);
+    }
+  }
+
+  async function handleCompanySubmit(e: FormEvent) {
+    e.preventDefault();
+    setCompanyError(null);
+    setCompanyMessage(null);
+    try {
+      updateUser(await api.put<User>("/users/me", company));
+      setCompanyMessage("Company details saved.");
+    } catch (err) {
+      setCompanyError((err as Error).message);
+    }
+  }
+
+  async function handleTermsSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!defaults) return;
+    setTermsError(null);
+    setTermsMessage(null);
+    // Wording left as the standard text is stored as "standard", not as a copy.
+    const same = (a: string, b: string) => a.trim() === b.trim();
+    try {
+      updateUser(
+        await api.put<User>("/users/me", {
+          estimateTerms: same(estimateText, defaults.estimate) ? null : estimateText,
+          contractTerms: same(contractText, defaults.contract) ? null : contractText,
+        }),
+      );
+      setTermsMessage("Wording saved.");
+    } catch (err) {
+      setTermsError((err as Error).message);
     }
   }
 
@@ -130,6 +190,64 @@ export function Profile() {
         {profileMessage && <div className="text-sm text-emerald-600">{profileMessage}</div>}
         <button type="submit" disabled={savingProfile} className="self-start rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50">
           {savingProfile ? "Saving…" : "Save changes"}
+        </button>
+      </form>
+
+      <form className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4" onSubmit={handleCompanySubmit}>
+        <h2 className="font-semibold text-slate-900">Your company</h2>
+        <p className="text-xs text-slate-500">Printed at the top of client estimates, contracts and change orders.</p>
+        {(
+          [
+            ["companyName", "Company name", "e.g. Greenberg Builders LLC"],
+            ["companyAddress", "Business address (no P.O. box)", "Street, town, state, zip"],
+            ["companyPhone", "Business phone", ""],
+            ["hicNumber", "Home Improvement Contractor (HIC) registration number", "Required on a Massachusetts contract"],
+            ["cslNumber", "Construction Supervisor License (CSL) number", "Optional"],
+          ] as const
+        ).map(([key, name, hint]) => (
+          <label key={key} className="text-sm font-medium text-slate-700">
+            {name}
+            <input
+              value={company[key]}
+              onChange={(e) => setCompany((c) => ({ ...c, [key]: e.target.value }))}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+              placeholder={hint}
+            />
+          </label>
+        ))}
+        {companyError && <div className="text-sm text-rose-600">{companyError}</div>}
+        {companyMessage && <div className="text-sm text-emerald-600">{companyMessage}</div>}
+        <button type="submit" className="self-start rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white">
+          Save company details
+        </button>
+      </form>
+
+      <form className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4" onSubmit={handleTermsSubmit}>
+        <h2 className="font-semibold text-slate-900">Estimate and contract wording</h2>
+        <p className="text-xs text-slate-500">
+          Standard Massachusetts wording is filled in. Change it to fit how you work: each paragraph prints as a numbered item at the bottom. This is a starting point, not legal
+          advice, so have an attorney read it.
+        </p>
+        {(
+          [
+            ["Disclaimers on the client estimate", estimateText, setEstimateText, defaults?.estimate],
+            ["General terms in the client contract", contractText, setContractText, defaults?.contract],
+          ] as const
+        ).map(([name, text, setText, standard]) => (
+          <label key={name} className="text-sm font-medium text-slate-700">
+            {name}
+            <textarea value={text} onChange={(e) => setText(e.target.value)} rows={12} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm" />
+            {standard && text.trim() !== standard.trim() && (
+              <button type="button" onClick={() => setText(standard)} className="mt-1 text-xs font-medium text-indigo-600">
+                Reset to the standard wording
+              </button>
+            )}
+          </label>
+        ))}
+        {termsError && <div className="text-sm text-rose-600">{termsError}</div>}
+        {termsMessage && <div className="text-sm text-emerald-600">{termsMessage}</div>}
+        <button type="submit" disabled={!defaults} className="self-start rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+          Save wording
         </button>
       </form>
 

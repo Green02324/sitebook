@@ -27,7 +27,7 @@ interface Outline {
   phases: OutlinePhase[];
 }
 
-const STEPS = ["Project info", "Project type", "Review estimate", "Payments"];
+const STEPS = ["Project info", "Project type", "Describe the work", "Review estimate", "Payments"];
 const PROJECT_TYPES = [
   "Addition",
   "Kitchen Remodel",
@@ -71,7 +71,9 @@ export function NewProjectPage() {
   const [name, setName] = useState("");
   const [jobNumber, setJobNumber] = useState("");
   const [address, setAddress] = useState("");
+  // The summary prints on the client's copy; the description only builds the line items.
   const [summary, setSummary] = useState("");
+  const [scope, setScope] = useState("");
   const [contacts, setContacts] = useState<Contact[]>([{ name: "", phone: "", email: "" }]);
   const [startDate, setStartDate] = useState("");
   const [targetDate, setTargetDate] = useState("");
@@ -120,11 +122,11 @@ export function NewProjectPage() {
         title: name,
         projectType: typeName,
         templateNames,
-        details: summary,
+        details: scope,
       });
       setOutline(result);
       setExcluded(new Set());
-      setPlannedFor(`${name}|${typeName}|${summary}`);
+      setPlannedFor(`${name}|${typeName}|${scope}`);
       setMilestones([]);
     } catch (e) {
       setOutline(null);
@@ -137,11 +139,9 @@ export function NewProjectPage() {
   function next() {
     setError(null);
     if (step === 0 && !name.trim()) return setError("Give the project a name.");
-    if (step === 1) {
-      if (!typeName) return setError("Choose a project type.");
-      if (!outline || plannedFor !== `${name}|${typeName}|${summary}`) plan();
-    }
-    if (step === 2) {
+    if (step === 1 && !typeName) return setError("Choose a project type.");
+    if (step === 2 && (!outline || plannedFor !== `${name}|${typeName}|${scope}`)) plan();
+    if (step === 3) {
       if (chosen.length === 0) return setError("Keep at least one category.");
       // Re-suggest if a phase a payment was waiting on has been unticked.
       const names = chosen.map((p) => p.name);
@@ -254,12 +254,12 @@ export function NewProjectPage() {
             <textarea
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              rows={8}
+              rows={4}
               className={inputClass}
-              placeholder="Describe the work in as much detail as you can, so the line items can be predicted accurately: size, rooms, what's being removed, foundation, windows and doors, finishes, subcontractors, and anything unusual about the site."
+              placeholder="A short description for the client, e.g. Two-story addition with a new kitchen, mudroom and half bath."
             />
-            <span className="mt-1 block text-xs font-normal text-slate-500">
-              The project title and this summary are used to build your estimate, and may be sent to the AI service. The summary also prints on the client's estimate.
+            <span className="mt-1 block text-xs font-normal text-slate-400">
+              This prints on the client's estimate and contract as the project summary. It isn't used to build the line items.
             </span>
           </label>
           <div className="grid grid-cols-2 gap-3">
@@ -272,6 +272,25 @@ export function NewProjectPage() {
               <input type="date" value={targetDate} onChange={(e) => setTargetDate(e.target.value)} className={inputClass} />
             </label>
           </div>
+        </div>
+      )}
+
+      {step === 2 && (
+        <div className={`${card} flex flex-col gap-3`}>
+          <label className={labelClass}>
+            Project description
+            <textarea
+              autoFocus
+              value={scope}
+              onChange={(e) => setScope(e.target.value)}
+              rows={12}
+              className={inputClass}
+              placeholder="Describe the work in as much detail as you can, so the line items can be predicted accurately: size, rooms, what's being removed, foundation, windows and doors, finishes, subcontractors, and anything unusual about the site."
+            />
+            <span className="mt-1 block text-xs font-normal text-slate-400">
+              Used only to build your line items, along with the project name and type, and may be sent to the AI service. It doesn't print on the client's copy.
+            </span>
+          </label>
         </div>
       )}
 
@@ -291,7 +310,7 @@ export function NewProjectPage() {
         </div>
       )}
 
-      {step === 2 &&
+      {step === 3 &&
         (planning ? (
           <div className={`${card} text-center text-sm text-slate-600`} role="status">
             <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-slate-200 border-t-indigo-600" />
@@ -342,7 +361,7 @@ export function NewProjectPage() {
           </button>
         ))}
 
-      {step === 3 && (
+      {step === 4 && (
         <>
           <div className="text-sm text-slate-600">When should each payment be requested? Amounts are suggested from your estimate, and you can change them there.</div>
           <label className="flex items-center gap-3 text-sm text-slate-700">
@@ -424,10 +443,10 @@ export function NewProjectPage() {
         {step < STEPS.length - 1 ? (
           <button
             onClick={next}
-            disabled={step === 2 && (planning || !outline)}
+            disabled={step === 3 && (planning || !outline)}
             className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-40"
           >
-            {step === 1 ? "Plan estimate" : "Next"}
+            {step === 2 ? "Plan estimate" : "Next"}
           </button>
         ) : (
           <button onClick={create} disabled={saving || !percentOk} className="rounded-md bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white disabled:opacity-50">

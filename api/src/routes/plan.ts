@@ -10,7 +10,9 @@ import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { percentAmounts, priceFor, suggestPayments } from "../lib/estimate";
 import { shareOut } from "../lib/allocate";
-import { buildClientEstimatePdf, buildInternalEstimatePdf } from "../lib/pdf";
+import { buildClientDocumentPdf, buildInternalEstimatePdf } from "../lib/pdf";
+import { contractorBlock, contractorDisplay, licenseLine } from "../lib/contractor";
+import { DEFAULT_CONTRACT_TERMS, DEFAULT_ESTIMATE_TERMS, termsList } from "../lib/documentTerms";
 import { numberedLines, ownLine } from "../lib/lineNumbers";
 
 const router = Router({ mergeParams: true });
@@ -646,7 +648,8 @@ router.get(
     const bytes = await buildInternalEstimatePdf({
       projectName: project.name,
       jobNumber: project.jobNumber,
-      contractorName: owner?.name ?? "Unknown",
+      contractorName: contractorDisplay(owner),
+      licenses: licenseLine(owner),
       clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
       address: project.address,
       summary: project.description,
@@ -717,9 +720,12 @@ router.get(
 
 // --- The client's copy -----------------------------------------------------
 
-// Scope and one total, plus (only if asked) a price for each phase. Line
-// prices, the labor/material split, profit, contingency and private notes are
-// never passed to the PDF builder, so none can leak into it.
+const longDate = (date: Date, timeZone: string) => date.toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone });
+
+// The client document, as an estimate or as a full home improvement contract:
+// the scope phase by phase (names only), one price, and (only if asked) a price
+// for each phase. Line prices, the labor/material split, profit, contingency and
+// private notes are never passed to the PDF builder, so none can leak into it.
 router.get(
   "/client-pdf",
   ah(async (req, res) => {
@@ -727,34 +733,87 @@ router.get(
     const plan = await loadPlan(project.id);
     const owner = await prisma.user.findUnique({ where: { id: project.userId } });
     const extra = Array.isArray(project.extraContacts) ? (project.extraContacts as { name?: string }[]) : [];
+    const clientNames = [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n));
     const showPhaseCosts = req.query.phaseCosts === "true";
+    const contract = req.query.kind === "contract";
+    const originalCents = plan.totals.priceCents - plan.totals.changePriceCents;
 
-    const bytes = await buildClientEstimatePdf({
+    // A contract can't go out with blanks, so say what's missing first.
+    if (contract) {
+      const missing = [
+        !owner?.hicNumber && "your HIC registration number",
+        !owner?.companyAddress && "your business address",
+        clientNames.length === 0 && "the homeowner's name",
+        !project.address && "the project address",
+        !project.startDate && "the start date",
+        !project.targetCompletionDate && "the completion date",
+        plan.milestones.length === 0 && "a payment schedule",
+      ].filter(Boolean);
+      if (missing.length > 0) {
+        res.status(400).json({
+          error: `Before you print a contract, add ${missing.join(", ")}. Business details are on your Profile; the address, names and dates are under the project's Edit button.`,
+        });
+        return;
+      }
+      const scheduled = plan.milestones.reduce((sum, m) => sum + m.dueCents, 0);
+      if (scheduled !== originalCents) {
+        const dollars = (cents: number) => `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2 })}`;
+        res.status(400).json({ error: `The payment schedule adds up to ${dollars(scheduled)}, not the contract price of ${dollars(originalCents)}. Fix the payment schedule first.` });
+        return;
+      }
+    }
+
+    const phaseName = (id: string | null) => {
+      const i = plan.phases.findIndex((p) => p.id === id);
+      return i < 0 ? "a removed phase" : `Phase ${i + 1}: ${plan.phases[i].name}`;
+    };
+    const position = (m: { timing: string; phaseId: string | null }) =>
+      m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
+
+    const bytes = await buildClientDocumentPdf({
+      kind: contract ? "CONTRACT" : "ESTIMATE",
       projectName: project.name,
       jobNumber: project.jobNumber,
-      contractorName: owner?.name ?? "Unknown",
-      clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
-      address: project.address,
+      dateText: longDate(new Date(), "America/New_York"),
       summary: project.description,
-      generatedAt: new Date().toISOString().slice(0, 10),
-      // Only trades that carry a price: an unpriced "Septic" on the client's
-      // copy would read as included.
+      contractor: contractorBlock(owner),
+      clientNames,
+      address: project.address,
+      startDateText: project.startDate ? longDate(project.startDate, "UTC") : null,
+      completionDateText: project.targetCompletionDate ? longDate(project.targetCompletionDate, "UTC") : null,
+      // Only what carries a price, and never the lines a change order owns: an
+      // unpriced "Septic" on the client's copy would read as included.
       phases: plan.phases
-        .map((p, i) => ({
-          number: i + 1,
-          name: p.name,
-          // A category carrying only change orders is listed with them below.
-          trades: p.trades.filter((t) => t.lines.some((l) => l.fixedPriceCents === null && l.amountCents > 0)).map((t) => t.name),
-          priceCents: showPhaseCosts ? p.priceCents - p.changePriceCents : null,
-        }))
+        .map((p, i) => {
+          const trades = p.trades
+            .map((t) => {
+              const priced = t.lines.filter((l) => l.fixedPriceCents === null && l.totalCents > 0);
+              return { name: t.name, priced };
+            })
+            .filter((t) => t.priced.length > 0)
+            .map((t, n) => ({
+              number: n + 1,
+              name: t.name,
+              lines: numberedLines({ name: t.name, lines: t.priced }, n + 1).map(({ line, number, level }) => ({ number, level, title: line.title })),
+            }));
+          return { number: i + 1, name: p.name, priceCents: showPhaseCosts ? p.priceCents - p.changePriceCents : null, trades };
+        })
         .filter((p) => p.trades.length > 0),
-      totalCents: plan.totals.priceCents - plan.totals.changePriceCents,
+      totalCents: originalCents,
       changeOrders: plan.changeOrders.map((o) => ({ code: o.code, description: o.description, priceCents: o.priceCents })),
+      payments: [...plan.milestones]
+        .sort((x, y) => position(x) - position(y))
+        .map((m) => ({
+          label: m.label,
+          dueWhen: m.timing === "SIGNING" ? "due on signing" : m.timing === "END" ? "due at end of job" : `due before ${phaseName(m.phaseId)}`,
+          amountCents: m.dueCents,
+        })),
+      terms: termsList((contract ? owner?.contractTerms ?? DEFAULT_CONTRACT_TERMS : owner?.estimateTerms ?? DEFAULT_ESTIMATE_TERMS) || ""),
     });
 
     const safeName = project.name.replace(/[^a-z0-9-_ ]/gi, "");
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${safeName}-estimate-for-client.pdf"`);
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}-${contract ? "contract" : "estimate"}-for-client.pdf"`);
     res.send(Buffer.from(bytes));
   }),
 );

@@ -100,14 +100,30 @@ export function PhasedEstimate() {
   const [changeOrder, setChangeOrder] = useState<ChangeOrder | null>(null);
   // `parent` is set when adding a sub-line under it.
   const [lineFor, setLineFor] = useState<{ phase: PlanPhase; trade: PlanTrade; line?: PlanLine; parent?: PlanLine } | null>(null);
-  // Whether the client's copy shows a price per phase; remembered on this device.
+  // Whether the client's copy shows a price per phase (on unless switched off),
+  // and whether it prints as an estimate or a contract; remembered on this device.
   const [phaseCosts, setPhaseCosts] = useState(() => {
     try {
-      return localStorage.getItem("sitebook-phase-costs") === "yes";
+      return localStorage.getItem("sitebook-phase-costs") !== "no";
     } catch {
-      return false;
+      return true;
     }
   });
+  const [docKind, setDocKind] = useState<"estimate" | "contract">(() => {
+    try {
+      return localStorage.getItem("sitebook-client-doc") === "contract" ? "contract" : "estimate";
+    } catch {
+      return "estimate";
+    }
+  });
+  function chooseDocKind(next: "estimate" | "contract") {
+    setDocKind(next);
+    try {
+      localStorage.setItem("sitebook-client-doc", next);
+    } catch {
+      // not remembered, but still applies now
+    }
+  }
   function togglePhaseCosts(next: boolean) {
     setPhaseCosts(next);
     try {
@@ -160,7 +176,7 @@ export function PhasedEstimate() {
   async function openClientPdf() {
     const tab = window.open("", "_blank");
     try {
-      const url = URL.createObjectURL(await fetchBlob(withViewParams(`${base}/client-pdf${phaseCosts ? "?phaseCosts=true" : ""}`, view)));
+      const url = URL.createObjectURL(await fetchBlob(withViewParams(`${base}/client-pdf?kind=${docKind}&phaseCosts=${phaseCosts}`, view)));
       if (tab) tab.location.href = url;
       else window.location.href = url;
     } catch (e) {
@@ -191,6 +207,8 @@ export function PhasedEstimate() {
   // Profit and contingency are set on the original scope only.
   const baseTotals = { ...totals, linesCents: totals.linesCents - totals.changeCostCents, priceCents: drawPrice };
   const changeProfit = totals.changePriceCents - totals.changeCostCents;
+  // What falls due on signing, for the deposit limit.
+  const signingCents = plan.milestones.filter((m) => m.timing === "SIGNING").reduce((sum, m) => sum + m.dueCents, 0);
   const dueAt = (m: PlanMilestone) =>
     m.timing === "SIGNING" ? -1 : m.timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === m.phaseId);
   const payments = [...plan.milestones].sort((a, b) => dueAt(a) - dueAt(b));
@@ -205,13 +223,27 @@ export function PhasedEstimate() {
             <div className="text-xl font-bold text-slate-900">{formatCents(totals.priceCents)}</div>
           </div>
           <button onClick={openClientPdf} className="rounded-md bg-indigo-600 px-4 py-2 text-sm font-semibold text-white">
-            Client estimate
+            Client {docKind}
           </button>
         </div>
-        <label className="mt-1 flex items-center justify-end gap-2 text-xs text-slate-600">
-          <input type="checkbox" className="h-4 w-4" checked={phaseCosts} onChange={(e) => togglePhaseCosts(e.target.checked)} />
-          Show a price for each phase
-        </label>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <span className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label="Print the client copy as">
+            {(["estimate", "contract"] as const).map((kind) => (
+              <button
+                key={kind}
+                onClick={() => chooseDocKind(kind)}
+                aria-pressed={docKind === kind}
+                className={`rounded px-3 py-1 text-xs font-semibold capitalize ${docKind === kind ? "bg-indigo-600 text-white" : "text-slate-600"}`}
+              >
+                {kind}
+              </button>
+            ))}
+          </span>
+          <label className="flex items-center gap-1.5 text-xs text-slate-600">
+            <input type="checkbox" className="h-4 w-4" checked={phaseCosts} onChange={(e) => togglePhaseCosts(e.target.checked)} />
+            Phase prices
+          </label>
+        </div>
       </div>
 
       <div className={`${card} p-4`}>
@@ -519,6 +551,13 @@ export function PhasedEstimate() {
       {plan.milestones.length > 0 && gap !== 0 && drawPrice > 0 && (
         <div className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
           Payments total {formatCents(scheduled)}, which is {formatCents(Math.abs(gap))} {gap > 0 ? "short of" : "more than"} the {plan.changeOrders.length > 0 ? "original price" : "client price"}.
+        </div>
+      )}
+
+      {drawPrice > 0 && signingCents * 3 > drawPrice && (
+        <div className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          The payment due on signing is {formatCents(signingCents)}, which is more than one-third of the price. Massachusetts limits a deposit to one-third, plus the actual cost of any
+          special-order materials.
         </div>
       )}
 

@@ -317,12 +317,12 @@ class PdfBuilder {
     this.y -= 7;
   }
 
-  private wrap(text: string, maxWidth: number, size: number): string[] {
+  private wrap(text: string, maxWidth: number, size: number, font: PDFFont = this.font): string[] {
     const lines: string[] = [];
     let current = "";
     for (const word of text.split(/\s+/)) {
       const candidate = current ? `${current} ${word}` : word;
-      if (this.font.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      if (font.widthOfTextAtSize(candidate, size) <= maxWidth) {
         current = candidate;
         continue;
       }
@@ -330,9 +330,9 @@ class PdfBuilder {
       // A single token wider than the line (a long URL) gets hard-split
       // rather than running off the page.
       let rest = word;
-      while (this.font.widthOfTextAtSize(rest, size) > maxWidth) {
+      while (font.widthOfTextAtSize(rest, size) > maxWidth) {
         let cut = rest.length - 1;
-        while (cut > 1 && this.font.widthOfTextAtSize(rest.slice(0, cut), size) > maxWidth) cut--;
+        while (cut > 1 && font.widthOfTextAtSize(rest.slice(0, cut), size) > maxWidth) cut--;
         lines.push(rest.slice(0, cut));
         rest = rest.slice(cut);
       }
@@ -340,6 +340,36 @@ class PdfBuilder {
     }
     if (current) lines.push(current);
     return lines;
+  }
+
+  // A full-width paragraph, optionally bold, for notices that must stand out.
+  statement(text: string, opts: { bold?: boolean; size?: number } = {}) {
+    const size = opts.size ?? 10;
+    const font = opts.bold ? this.bold : this.font;
+    for (const line of this.wrap(this.safe(text), PAGE_SIZE[0] - MARGIN * 2, size, font)) {
+      this.ensureSpace();
+      this.page.drawText(line, { x: MARGIN, y: this.y, size, font, color: INK });
+      this.y -= size + 4;
+    }
+    this.y -= 4;
+  }
+
+  // "1." and its paragraph, hanging so the text lines up.
+  numbered(n: number, text: string, size = 9) {
+    const x = MARGIN + 20;
+    const lines = this.wrap(this.safe(text), PAGE_SIZE[0] - MARGIN - x, size);
+    this.ensureSpace(MARGIN + size + 6);
+    this.page.drawText(`${n}.`, { x: MARGIN, y: this.y, size, font: this.font, color: INK });
+    for (const line of lines) {
+      this.ensureSpace();
+      this.page.drawText(line, { x, y: this.y, size, font: this.font, color: INK });
+      this.y -= size + 3.5;
+    }
+    this.y -= 3;
+  }
+
+  newPage() {
+    this.addPage();
   }
 
   // Word-wrapped body text, indented under the line above it.
@@ -373,10 +403,10 @@ class PdfBuilder {
 
   // One estimate line: an indented, wrapped title with its type, Quote In mark
   // and amount. A long title wraps instead of being cut off.
-  itemRow(row: { indent: number; text: string; type?: string; quoted?: boolean; amount: string; bold?: boolean }) {
+  itemRow(row: { indent: number; text: string; type?: string; quoted?: boolean; amount: string; bold?: boolean; wide?: boolean }) {
     const size = 10;
     const x = MARGIN + row.indent * 14;
-    const lines = this.wrap(this.safe(row.text), 335 - row.indent * 14, size);
+    const lines = this.wrap(this.safe(row.text), (row.wide ? 490 : 335) - row.indent * 14, size);
     this.ensureSpace(MARGIN + 13 * lines.length + 6);
     const font = row.bold ? this.bold : this.font;
     lines.forEach((line, i) => this.page.drawText(line, { x, y: this.y - i * 13, size, font, color: INK }));
@@ -845,33 +875,56 @@ export async function buildConsultingPdf(data: ConsultingPdfData): Promise<Uint8
   return b.save();
 }
 
-export interface ClientEstimateData {
+export interface ClientDocumentData {
+  kind: "ESTIMATE" | "CONTRACT";
   projectName: string;
   jobNumber: string | null;
-  contractorName: string;
+  // Already written out, e.g. "December 2, 2026".
+  dateText: string;
+  summary: string | null;
+  contractor: { company: string | null; name: string; address: string | null; phone: string | null; hic: string | null; csl: string | null };
   clientNames: string[];
   address: string | null;
-  summary: string | null;
-  generatedAt: string;
+  startDateText: string | null;
+  completionDateText: string | null;
   // Names only, plus a price per phase when the contractor chose to show it.
   // There is never any per-line money here.
-  phases: { number: number; name: string; trades: string[]; priceCents: number | null }[];
+  phases: {
+    number: number;
+    name: string;
+    priceCents: number | null;
+    trades: { number: number; name: string; lines: { number: string; level: number; title: string }[] }[];
+  }[];
   // The original scope's price; change orders are added under it.
   totalCents: number;
   changeOrders: { code: string; description: string; priceCents: number }[];
+  payments: { label: string; dueWhen: string; amountCents: number }[];
+  terms: string[];
 }
 
-// What the client sees: the scope, phase by phase, and one price.
-export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<Uint8Array> {
+// What the client sees: the scope phase by phase, one price, and either the
+// estimate's disclaimers or a full home improvement contract. Line prices, the
+// labor/material split, profit, contingency and private notes are never passed
+// in, so none can leak into it.
+export async function buildClientDocumentPdf(data: ClientDocumentData): Promise<Uint8Array> {
   const b = await PdfBuilder.create();
+  const c = data.contractor;
+  const contract = data.kind === "CONTRACT";
 
-  b.heading(data.projectName);
-  b.text("Estimate", { size: 13, color: INK });
+  // Who is offering the work, with the registration numbers up front.
+  b.heading(c.company ?? c.name, 18);
+  const contact = [c.company ? c.name : null, c.address, c.phone].filter(Boolean).join("   |   ");
+  if (contact) b.text(contact);
+  const ids = [c.hic ? `HIC Registration #: ${c.hic}` : null, c.csl ? `CS License #: ${c.csl}` : null].filter(Boolean).join("     ");
+  if (ids) b.text(ids, { color: INK });
+
+  b.gap(8);
+  b.heading(contract ? "Home Improvement Contract" : "Estimate", 16);
+  b.text(data.projectName, { size: 13, color: INK });
   if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
-  b.text(`Contractor: ${data.contractorName}`);
-  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
-  if (data.address) b.text(data.address);
-  b.text(`Date: ${data.generatedAt}`);
+  if (data.clientNames.length > 0) b.text(`${contract ? "Homeowner" : "Client"}: ${data.clientNames.join(", ")}`);
+  if (data.address) b.text(`${contract ? "Property" : "Project address"}: ${data.address}`);
+  b.text(`Date: ${data.dateText}`);
   if (data.summary) {
     b.gap(8);
     b.subheading("Project summary");
@@ -882,16 +935,22 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
   b.subheading("Scope of work");
   for (const phase of data.phases) {
     b.gap(4);
+    b.keep(70);
     const title = `Phase ${phase.number}: ${phase.name}`;
     if (phase.priceCents === null) b.text(title, { size: 11, color: INK });
     else b.row(title, formatCents(phase.priceCents), { bold: true });
-    b.paragraph(phase.trades.join(", "));
+    for (const trade of phase.trades) {
+      b.itemRow({ indent: 1, text: `${trade.number}  ${trade.name}`, amount: "", bold: true, wide: true });
+      for (const line of trade.lines) b.itemRow({ indent: line.level + 1, text: `${line.number}  ${line.title}`, amount: "", wide: true });
+    }
   }
 
   b.gap(10);
   b.rule();
-  b.row("Total project price", formatCents(data.totalCents), { bold: true });
-  if (data.changeOrders.length > 0) {
+  b.row(contract ? "Total contract price (including all finance charges)" : "Total project price", formatCents(data.totalCents), { bold: true });
+
+  // A contract is the original scope; change orders are separate forms signed after it.
+  if (!contract && data.changeOrders.length > 0) {
     b.gap(8);
     b.subheading("Change orders");
     for (const o of data.changeOrders) {
@@ -901,6 +960,91 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
     b.rule();
     b.row("Total with change orders", formatCents(data.totalCents + data.changeOrders.reduce((s, o) => s + o.priceCents, 0)), { bold: true });
   }
+
+  if (contract) {
+    // The notices and terms Massachusetts requires in a home improvement
+    // contract (M.G.L. c. 142A; https://www.mass.gov/info-details/home-improvement-contract-sample-language).
+    b.gap(10);
+    b.subheading("Required permits");
+    b.statement(
+      "All building permits required for this work will be secured by the contractor as the homeowner's agent. Owners who secure their own building permits, or who deal with unregistered contractors, are not eligible for the Guaranty Fund provisions of M.G.L. chapter 142A.",
+    );
+
+    b.subheading("Proposed start and completion schedule");
+    b.row("Work begins", data.startDateText ?? "");
+    b.row("Work substantially complete", data.completionDateText ?? "");
+    b.statement("This schedule will be followed unless circumstances beyond the contractor's control arise.");
+
+    b.subheading("Payment schedule");
+    for (const p of data.payments) b.row(`${p.label}  (${p.dueWhen})`, formatCents(p.amountCents));
+    b.rule();
+    b.row("Total contract price", formatCents(data.totalCents), { bold: true });
+    b.statement(
+      "By law, any deposit or down payment required before work begins cannot be more than one-third of the total contract price, or the actual cost of any material or equipment of a special-order or custom-made nature that must be ordered in advance so the project can stay on schedule. The law forbids demanding final payment until the contract is completed to the satisfaction of all parties.",
+      { size: 9 },
+    );
+
+    b.subheading("Express warranty");
+    b.statement("Is an express warranty being provided by the contractor?     Yes [      ]     No [      ]     All terms of the warranty must be attached to this contract.", { size: 9 });
+    b.statement(
+      "Subcontractors: the contractor agrees to be solely responsible for completion of the work described, regardless of the actions of any third party or subcontractor the contractor uses, and for all payments to subcontractors for materials and labor under this agreement.",
+      { size: 9 },
+    );
+  }
+
+  if (data.terms.length > 0) {
+    b.gap(10);
+    b.keep(70);
+    b.subheading(contract ? "Terms and conditions" : "Terms and disclaimers");
+    data.terms.forEach((text, i) => b.numbered(i + 1, text));
+  }
+
+  if (contract) {
+    b.gap(8);
+    b.keep(120);
+    b.subheading("Contract acceptance");
+    b.statement(
+      "Upon signing, this document becomes a binding contract under law. Unless otherwise noted in this document, this contract does not place any lien or other security interest on the residence. No work can begin before this contract is signed and the owner has received a copy of it. Any change to this contract must be in writing and agreed to by both parties. Two identical copies must be signed: one for the homeowner and one for the contractor.",
+      { size: 9 },
+    );
+    b.statement(
+      "All home improvement contractors and subcontractors must be registered. Questions about a contractor's or subcontractor's registration may be directed to the Office of Consumer Affairs and Business Regulation, Home Improvement Contractor Program, 1 Federal Street, Suite 0720, Boston, MA 02110, 617-973-8787.",
+      { size: 9 },
+    );
+    b.statement(
+      "The homeowner's rights under the Home Improvement Contractor Law (M.G.L. chapter 142A) and other consumer protection laws, including chapter 93A, cannot be waived, even by agreement. Goods sold in Massachusetts also carry an implied warranty of merchantability and fitness for a particular purpose.",
+      { size: 9 },
+    );
+    b.statement(
+      "You may cancel this agreement if it was signed at a place other than the contractor's normal place of business, provided you notify the contractor in writing at the contractor's main office or branch office, by ordinary mail posted, by telegram sent or by delivery, not later than midnight of the third business day following the signing of this agreement. A notice of cancellation is attached.",
+      { bold: true, size: 10 },
+    );
+    b.keep(190);
+    b.statement("DO NOT SIGN THIS CONTRACT IF THERE ARE ANY BLANK SPACES", { bold: true, size: 11 });
+    for (const name of data.clientNames.length ? data.clientNames : [""]) b.signature(name ? `Homeowner signature: ${name}` : "Homeowner signature");
+    b.signature(`Contractor signature: ${c.company ?? c.name}${c.company ? `, by ${c.name}` : ""}`);
+
+    // The notice the homeowner can send back, on a page of its own.
+    b.newPage();
+    b.heading("Notice of Cancellation", 16);
+    b.text(`${data.projectName}  -  ${c.company ?? c.name}`, { size: 11, color: INK });
+    b.gap(8);
+    b.text("Date of transaction: ______________________", { size: 11, color: INK });
+    b.gap(6);
+    b.statement("You may cancel this transaction, without penalty or obligation, within three business days from the above date.");
+    b.statement(
+      "If you cancel, any property traded in, any payments made by you under this contract or sale, and any negotiable instruments executed by you will be returned within ten business days following the receipt by the seller of your cancellation notice, and any security interest arising out of the transaction will be cancelled.",
+    );
+    b.statement(
+      "If you cancel, you must make available to the seller at your residence, in substantially as good condition as when received, any goods delivered to you under this contract or sale; or you may, if you wish, comply with the instructions of the seller regarding the return shipment of the goods at the seller's expense and risk. If you make the goods available and the seller does not pick them up within twenty days of the date of cancellation, you may retain or dispose of the goods without any further obligation. If you fail to make the goods available to the seller, or if you agree to return the goods to the seller and fail to do so, then you remain liable for performance of all obligations under the contract.",
+    );
+    b.statement(
+      `To cancel this transaction, mail or deliver a signed and dated copy of this cancellation notice, or any other written notice, to ${c.company ?? c.name}${c.address ? `, ${c.address}` : ""}, not later than midnight of ______________________ (date).`,
+    );
+    b.gap(6);
+    b.statement("I hereby cancel this transaction.", { bold: true });
+    b.signature("Buyer's signature");
+  }
   return b.save();
 }
 
@@ -908,6 +1052,7 @@ export interface InternalEstimateData {
   projectName: string;
   jobNumber: string | null;
   contractorName: string;
+  licenses?: string | null;
   clientNames: string[];
   address: string | null;
   summary: string | null;
@@ -948,6 +1093,7 @@ export async function buildInternalEstimatePdf(data: InternalEstimateData): Prom
   b.text("Internal estimate (not for the client)", { size: 13, color: INK });
   if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
   b.text(`Contractor: ${data.contractorName}`);
+  if (data.licenses) b.text(data.licenses);
   if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
   if (data.address) b.text(data.address);
   b.text(`Prepared: ${data.generatedAt}`);
@@ -1028,6 +1174,7 @@ export interface ChangeOrderData {
   projectName: string;
   jobNumber: string | null;
   contractorName: string;
+  licenses?: string | null;
   clientNames: string[];
   address: string | null;
   date: string;
@@ -1048,6 +1195,7 @@ export async function buildChangeOrderPdf(data: ChangeOrderData): Promise<Uint8A
   b.text(data.projectName, { size: 13, color: INK });
   if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
   b.text(`Contractor: ${data.contractorName}`);
+  if (data.licenses) b.text(data.licenses);
   if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
   if (data.address) b.text(data.address);
   b.text(`Date: ${data.date}`);
@@ -1084,6 +1232,7 @@ export interface JobReportData {
   projectName: string;
   jobNumber: string | null;
   contractorName: string;
+  licenses?: string | null;
   clientName: string | null;
   address: string | null;
   generatedAt: string;
@@ -1101,6 +1250,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   b.text("Job report (internal)", { size: 13, color: INK });
   if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
   b.text(`Contractor: ${data.contractorName}`);
+  if (data.licenses) b.text(data.licenses);
   if (data.clientName) b.text(`Client: ${data.clientName}`);
   if (data.address) b.text(data.address);
   b.text(`Prepared: ${data.generatedAt}`);

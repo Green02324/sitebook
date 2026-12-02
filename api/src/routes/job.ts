@@ -8,6 +8,7 @@ import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { loadJob } from "../lib/job";
 import { buildJobReportPdf } from "../lib/pdf";
+import { contractorDisplay, licenseLine } from "../lib/contractor";
 
 const router = Router({ mergeParams: true });
 
@@ -168,7 +169,8 @@ router.get(
     const bytes = await buildJobReportPdf({
       projectName: project.name,
       jobNumber: project.jobNumber,
-      contractorName: owner?.name ?? "Unknown",
+      contractorName: contractorDisplay(owner),
+      licenses: licenseLine(owner),
       clientName: project.clientName,
       address: project.address,
       generatedAt: new Date().toISOString().slice(0, 10),

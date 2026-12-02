@@ -6,6 +6,7 @@ import { requireAuth, requireAdmin, requireAdminView, toSafeUser } from "../lib/
 import { createUserByAdmin, resetUserPassword, countOtherActiveAdmins } from "../lib/users";
 import type { Role } from "@prisma/client";
 import { OVERHEAD_LABEL } from "../lib/labels";
+import { DEFAULT_CONTRACT_TERMS, DEFAULT_ESTIMATE_TERMS } from "../lib/documentTerms";
 
 const router = Router();
 router.use(requireAuth);
@@ -21,6 +22,15 @@ router.get(
     res.json(toSafeUser(user));
   }),
 );
+
+// The standard wording, for "reset to standard" and for showing what prints.
+router.get("/me/default-terms", (_req, res) => {
+  res.json({ estimate: DEFAULT_ESTIMATE_TERMS, contract: DEFAULT_CONTRACT_TERMS });
+});
+
+// Business details and document wording: blank clears, anything else is trimmed.
+const COMPANY_FIELDS = { companyName: 120, companyAddress: 240, companyPhone: 40, hicNumber: 40, cslNumber: 40 } as const;
+const TERMS_FIELDS = ["estimateTerms", "contractTerms"] as const;
 
 router.put(
   "/me",
@@ -39,6 +49,24 @@ router.put(
       }
       data.consultingRateCents = consultingRateCents;
     }
+    const extra: Record<string, string | null> = {};
+    const sent = req.body as Record<string, unknown>;
+    for (const [field, max] of Object.entries(COMPANY_FIELDS)) {
+      if (sent[field] === undefined) continue;
+      if (sent[field] !== null && typeof sent[field] !== "string") {
+        res.status(400).json({ error: "Check the company details" });
+        return;
+      }
+      extra[field] = (sent[field] as string | null)?.trim().slice(0, max) || null;
+    }
+    for (const field of TERMS_FIELDS) {
+      if (sent[field] === undefined) continue;
+      if (sent[field] !== null && typeof sent[field] !== "string") {
+        res.status(400).json({ error: "Check the wording" });
+        return;
+      }
+      extra[field] = (sent[field] as string | null)?.trim().slice(0, 20000) || null;
+    }
     if (name !== undefined) data.name = name;
     if (avatarUrl !== undefined) data.avatarUrl = avatarUrl;
     if (email !== undefined) {
@@ -49,7 +77,7 @@ router.put(
       }
       data.email = email;
     }
-    const user = await prisma.user.update({ where: { id: req.user!.id }, data });
+    const user = await prisma.user.update({ where: { id: req.user!.id }, data: { ...data, ...extra } });
     res.json(toSafeUser(user));
   }),
 );

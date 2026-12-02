@@ -9,6 +9,7 @@ import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { buildChangeOrderPdf } from "../lib/pdf";
 import { CHANGE_ORDERS, loadPlan } from "./plan";
+import { contractorDisplay, licenseLine } from "../lib/contractor";
 
 const router = Router({ mergeParams: true });
 
@@ -182,7 +183,8 @@ router.get(
       code: order.code,
       projectName: project.name,
       jobNumber: project.jobNumber,
-      contractorName: owner?.name ?? "Unknown",
+      contractorName: contractorDisplay(owner),
+      licenses: licenseLine(owner),
       clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
       address: project.address,
       date: order.date,

@@ -53,6 +53,18 @@ model User {
   consultingRateCents Int?
   consultingEngagements ConsultingEngagement[]
   projectTypes          ProjectType[]
+  // The business details printed on estimates, contracts and change orders.
+  companyName           String?
+  companyAddress        String?
+  companyPhone          String?
+  // Massachusetts Home Improvement Contractor registration, and the
+  // construction supervisor license.
+  hicNumber             String?
+  cslNumber             String?
+  // Wording printed at the bottom of client estimates and contracts. Null uses
+  // the standard text, so improvements to it reach everyone who hasn't edited it.
+  estimateTerms         String?
+  contractTerms         String?
 }
 
 // Refresh-token rotation: each row is one issued refresh token. On every

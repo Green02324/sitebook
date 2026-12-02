@@ -95,6 +95,16 @@ export async function fetchBlob(path: string, isRetry = false): Promise<Blob> {
     const refreshed = await doRefresh();
     if (refreshed) return fetchBlob(path, true);
   }
-  if (!res.ok) throw new Error("Failed to download file");
+  if (!res.ok) {
+    // The server explains refusals (like a contract with missing details) in JSON.
+    let message = "Failed to download file";
+    try {
+      const body = await res.json();
+      if (typeof body?.error === "string") message = body.error;
+    } catch {
+      // not JSON: keep the plain message
+    }
+    throw new Error(message);
+  }
   return res.blob();
 }

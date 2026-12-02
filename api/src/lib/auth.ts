@@ -21,7 +21,24 @@ declare module "express-serve-static-core" {
 
 export class AuthError extends Error {}
 
-export type SafeUser = Pick<User, "id" | "email" | "name" | "avatarUrl" | "role" | "createdAt" | "deactivatedAt" | "consultingRateCents">;
+export type SafeUser = Pick<
+  User,
+  | "id"
+  | "email"
+  | "name"
+  | "avatarUrl"
+  | "role"
+  | "createdAt"
+  | "deactivatedAt"
+  | "consultingRateCents"
+  | "companyName"
+  | "companyAddress"
+  | "companyPhone"
+  | "hicNumber"
+  | "cslNumber"
+  | "estimateTerms"
+  | "contractTerms"
+>;
 
 export function toSafeUser(user: User): SafeUser {
   return {
@@ -33,6 +50,13 @@ export function toSafeUser(user: User): SafeUser {
     createdAt: user.createdAt,
     deactivatedAt: user.deactivatedAt,
     consultingRateCents: user.consultingRateCents,
+    companyName: user.companyName,
+    companyAddress: user.companyAddress,
+    companyPhone: user.companyPhone,
+    hicNumber: user.hicNumber,
+    cslNumber: user.cslNumber,
+    estimateTerms: user.estimateTerms,
+    contractTerms: user.contractTerms,
   };
 }
 

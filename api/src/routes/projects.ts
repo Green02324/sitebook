@@ -12,6 +12,7 @@ import planRouter, { loadPlan } from "./plan";
 import jobRouter from "./job";
 import changeOrdersRouter from "./changeOrders";
 import { parseOutline } from "../lib/outline";
+import { contractorDisplay } from "../lib/contractor";
 import type { Prisma, ProjectStatus } from "@prisma/client";
 
 interface ProjectFieldsInput {
@@ -338,7 +339,7 @@ router.get(
 
     const pdfBytes = await buildEstimatePdf({
       projectName: req.project!.name,
-      contractorName: owner?.name ?? "Unknown",
+      contractorName: contractorDisplay(owner),
       clientName: req.project!.clientName,
       address: req.project!.address,
       generatedAt: new Date().toISOString().slice(0, 10),
@@ -366,7 +367,7 @@ router.get(
 
     const pdfBytes = await buildComparisonPdf({
       projectName: req.project!.name,
-      contractorName: owner?.name ?? "Unknown",
+      contractorName: contractorDisplay(owner),
       generatedAt: new Date().toISOString().slice(0, 10),
       rows,
       totalEstimateDebitCents: rows.reduce((s, r) => s + r.estimateDebitCents, 0),
@@ -479,7 +480,7 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
 
   return {
     projectName: req.project!.name,
-    contractorName: owner?.name ?? "Unknown",
+    contractorName: contractorDisplay(owner),
     dateFrom: dateFrom ?? null,
     dateTo: dateTo ?? null,
     transactions: detailed

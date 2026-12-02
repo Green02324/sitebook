@@ -20,6 +20,15 @@ export interface User {
   deactivatedAt: string | null;
   // Fallback hourly rate for consulting engagements without their own.
   consultingRateCents: number | null;
+  // Printed on estimates, contracts and change orders.
+  companyName: string | null;
+  companyAddress: string | null;
+  companyPhone: string | null;
+  hicNumber: string | null;
+  cslNumber: string | null;
+  // Custom wording; null means the standard text.
+  estimateTerms: string | null;
+  contractTerms: string | null;
 }
 
 export interface UserWithProjectCount extends User {
