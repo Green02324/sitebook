@@ -231,6 +231,12 @@ class PdfBuilder {
     return b;
   }
 
+  // How tall the logo prints inside a box.
+  private logoHeight(maxW: number, maxH: number): number {
+    if (!this.logo) return 0;
+    return this.logo.height * Math.min(maxW / this.logo.width, maxH / this.logo.height, 1);
+  }
+
   // The logo scaled to fit a box, with its top-left at (x, top).
   private drawLogo(x: number, top: number, maxW: number, maxH: number): number {
     if (!this.logo) return 0;
@@ -297,35 +303,60 @@ class PdfBuilder {
   letterhead(o: { name: string; lines: (string | null | undefined)[]; title: string; meta: [string, string | null | undefined][] }) {
     const right = PAGE_SIZE[0] - MARGIN;
     const top = this.y;
-    let leftY = top;
-    if (this.logo) leftY -= this.drawLogo(MARGIN, top, 190, 52) + 8;
-    // With no logo the company name is the mark; with one it still labels the details.
-    const name = this.safe(o.name);
-    const nameSize = this.logo ? 13 : 18;
-    this.page.drawText(name, { x: MARGIN, y: leftY - nameSize, size: nameSize, font: this.bold, color: NAVY });
-    leftY -= nameSize + 6;
-    for (const raw of o.lines) {
-      if (!raw) continue;
-      for (const line of this.wrap(this.safe(raw), 290, 9)) {
-        this.page.drawText(line, { x: MARGIN, y: leftY - 9, size: 9, font: this.font, color: MUTED });
-        leftY -= 12;
-      }
-    }
 
     // The title shrinks until it fits beside the company block.
     const title = this.safe(o.title.toUpperCase());
     let titleSize = 22;
     while (titleSize > 11 && this.bold.widthOfTextAtSize(title, titleSize) > 215) titleSize -= 1;
+    const meta = o.meta.filter(([, value]) => Boolean(value)) as [string, string][];
+
+    // The company details are shared between the two sides: the first lines sit
+    // under the logo and the rest under the date and job number, whichever split
+    // leaves the two sides closest in height (so neither has a gap under it).
+    const items = o.lines.filter((l): l is string => Boolean(l)).map((l) => this.safe(l));
+    const leftWrap = items.map((t) => this.wrap(t, 290, 9));
+    const rightWrap = items.map((t) => this.wrap(t, 215, 9));
+    const sum = (rows: string[][], from: number, to: number) => rows.slice(from, to).reduce((n, r) => n + r.length, 0) * 12;
+    const leftBase = this.logo ? this.logoHeight(190, 52) + 8 : 24;
+    const rightBase = titleSize + 10 + meta.length * 14;
+    let keep = items.length;
+    let best = Infinity;
+    for (let k = items.length; k >= 0; k--) {
+      const leftH = leftBase + sum(leftWrap, 0, k);
+      const rightH = rightBase + (k < items.length ? 8 : 0) + sum(rightWrap, k, items.length);
+      if (Math.max(leftH, rightH) < best) {
+        best = Math.max(leftH, rightH);
+        keep = k;
+      }
+    }
+
+    let leftY = top;
+    if (this.logo) leftY -= this.drawLogo(MARGIN, top, 190, 52) + 8;
+    // With no logo the company name is the mark. With one, the logo already says
+    // the name, so it is not printed again beneath it.
+    if (!this.logo) {
+      this.page.drawText(this.safe(o.name), { x: MARGIN, y: leftY - 18, size: 18, font: this.bold, color: NAVY });
+      leftY -= 24;
+    }
+    for (const line of leftWrap.slice(0, keep).flat()) {
+      this.page.drawText(line, { x: MARGIN, y: leftY - 9, size: 9, font: this.font, color: MUTED });
+      leftY -= 12;
+    }
+
     this.page.drawText(title, { x: right - this.bold.widthOfTextAtSize(title, titleSize), y: top - titleSize, size: titleSize, font: this.bold, color: NAVY });
     let rightY = top - titleSize - 10;
-    for (const [label, value] of o.meta) {
-      if (!value) continue;
+    for (const [label, value] of meta) {
       const v = this.safe(value);
       const vw = this.bold.widthOfTextAtSize(v, 9.5);
       this.page.drawText(v, { x: right - vw, y: rightY - 9, size: 9.5, font: this.bold, color: INK });
       const lw = this.font.widthOfTextAtSize(`${label}  `, 9);
       this.page.drawText(`${label}  `, { x: right - vw - lw, y: rightY - 9, size: 9, font: this.font, color: MUTED });
       rightY -= 14;
+    }
+    if (keep < items.length) rightY -= 8;
+    for (const line of rightWrap.slice(keep).flat()) {
+      this.page.drawText(line, { x: right - this.font.widthOfTextAtSize(line, 9), y: rightY - 9, size: 9, font: this.font, color: MUTED });
+      rightY -= 12;
     }
 
     this.y = Math.min(leftY, rightY) - 6;
@@ -341,7 +372,12 @@ class PdfBuilder {
     const gutter = 14;
     const panelW = PAGE_SIZE[0] - MARGIN * 2;
     const colW = (panelW - 24 - gutter * (shown.length - 1)) / shown.length;
-    const wrapped = shown.map((blk) => blk.lines.filter(Boolean).flatMap((l, i) => this.wrap(this.safe(l as string), colW, i === 0 ? 10.5 : 9.5, i === 0 ? this.bold : this.font)));
+    // The first line of a block is its headline (bold); a long one wraps in bold too.
+    const wrapped = shown.map((blk) =>
+      blk.lines
+        .filter(Boolean)
+        .flatMap((l, i) => this.wrap(this.safe(l as string), colW, i === 0 ? 10.5 : 9.5, i === 0 ? this.bold : this.font).map((text) => ({ text, head: i === 0 }))),
+    );
     const rows = Math.max(...wrapped.map((w) => w.length));
     const height = 14 + 12 + rows * 13 + 8;
     this.ensureSpace(MARGIN + height);
@@ -351,7 +387,7 @@ class PdfBuilder {
       const x = MARGIN + 12 + i * (colW + gutter);
       this.page.drawText(this.safe(blk.label.toUpperCase()), { x, y: top - 15, size: 7.5, font: this.bold, color: ACCENT });
       wrapped[i].forEach((line, n) =>
-        this.page.drawText(line, { x, y: top - 29 - n * 13, size: n === 0 ? 10.5 : 9.5, font: n === 0 ? this.bold : this.font, color: n === 0 ? INK : MUTED }),
+        this.page.drawText(line.text, { x, y: top - 29 - n * 13, size: line.head ? 10.5 : 9.5, font: line.head ? this.bold : this.font, color: line.head ? INK : MUTED }),
       );
     });
     this.y -= height + 10;

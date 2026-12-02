@@ -4,6 +4,7 @@ import { api } from "../api";
 import { useView, withViewParams } from "../context/ViewContext";
 import { DonutChart, type DonutDetail, type DonutExpenseSlice } from "../components/DonutChart";
 import { YearSelector } from "../components/YearSelector";
+import { CompanyLogo } from "../components/CompanyLogo";
 import { ProjectStatusBadge } from "../components/ProjectStatusBadge";
 import { formatCents } from "../lib/money";
 import { HOURS_LABEL, OVERHEAD_LABEL } from "../lib/labels";
@@ -70,6 +71,8 @@ export function Dashboard() {
 
   return (
     <div className="flex flex-col gap-6">
+      {/* Your own logo; when an admin is viewing someone else's account it is not shown. */}
+      {!view.readOnly && <CompanyLogo />}
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
         <YearSelector years={data.availableYears} value={data.year} onChange={setYear} />
