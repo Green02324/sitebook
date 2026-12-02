@@ -26,6 +26,8 @@ export interface User {
   companyPhone: string | null;
   hicNumber: string | null;
   cslNumber: string | null;
+  // Whether a company logo is saved (the picture is fetched separately).
+  hasLogo?: boolean;
   // Custom wording; null means the standard text.
   estimateTerms: string | null;
   contractTerms: string | null;

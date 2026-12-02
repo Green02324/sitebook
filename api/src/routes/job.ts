@@ -171,6 +171,7 @@ router.get(
       jobNumber: project.jobNumber,
       contractorName: contractorDisplay(owner),
       licenses: licenseLine(owner),
+      logo: owner?.companyLogo,
       clientName: project.clientName,
       address: project.address,
       generatedAt: new Date().toISOString().slice(0, 10),

@@ -22,7 +22,8 @@ const app = express();
 const PORT = Number(process.env.PORT) || 4000;
 
 app.set("trust proxy", 1);
-app.use(express.json());
+// A company logo travels as a small image inside the request.
+app.use(express.json({ limit: "1mb" }));
 app.use(cookieParser());
 
 app.use("/api/auth", authRouter);

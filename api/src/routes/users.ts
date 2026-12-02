@@ -28,6 +28,32 @@ router.get("/me/default-terms", (_req, res) => {
   res.json({ estimate: DEFAULT_ESTIMATE_TERMS, contract: DEFAULT_CONTRACT_TERMS });
 });
 
+// The company logo printed on documents. Only PNG or JPEG, and small: the app
+// shrinks the picture before sending, so a big one is refused rather than stored.
+const LOGO_PATTERN = /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/;
+const LOGO_MAX_CHARS = 700_000;
+
+router.get(
+  "/me/logo",
+  ah(async (req, res) => {
+    const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { companyLogo: true } });
+    res.json({ logo: user?.companyLogo ?? null });
+  }),
+);
+
+router.put(
+  "/me/logo",
+  ah(async (req, res) => {
+    const { logo } = req.body as { logo?: string | null };
+    if (logo !== null && (typeof logo !== "string" || logo.length > LOGO_MAX_CHARS || !LOGO_PATTERN.test(logo))) {
+      res.status(400).json({ error: "Use a PNG or JPEG picture that isn't too large" });
+      return;
+    }
+    const user = await prisma.user.update({ where: { id: req.user!.id }, data: { companyLogo: logo } });
+    res.json(toSafeUser(user));
+  }),
+);
+
 // Business details and document wording: blank clears, anything else is trimmed.
 const COMPANY_FIELDS = { companyName: 120, companyAddress: 240, companyPhone: 40, hicNumber: 40, cslNumber: 40 } as const;
 const TERMS_FIELDS = ["estimateTerms", "contractTerms"] as const;

@@ -5,6 +5,114 @@ import { BackLink } from "../components/BackLink";
 import { centsToInputValue, toCents } from "../lib/money";
 import type { User } from "../types";
 
+// Shrinks a chosen picture to fit a 600 x 240 box and returns it as a small
+// PNG (a JPEG only if the PNG is still large), ready to store.
+async function shrinkLogo(file: File): Promise<string> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("That file isn't a picture this app can read. Try a PNG or JPEG."));
+      el.src = url;
+    });
+    const scale = Math.min(1, 600 / img.naturalWidth, 240 / img.naturalHeight);
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0, w, h);
+    let data = canvas.toDataURL("image/png");
+    if (data.length > 500_000) {
+      // Photos and shaded artwork are far smaller as JPEG; paint white behind it first.
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      data = canvas.toDataURL("image/jpeg", 0.88);
+    }
+    return data;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function LogoCard() {
+  const { user, updateUser } = useAuth();
+  const [logo, setLogo] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.hasLogo) return;
+    api
+      .get<{ logo: string | null }>("/users/me/logo")
+      .then((r) => setLogo(r.logo))
+      .catch(() => {});
+    // Only when the logo first shows up; saving below sets it directly.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function save(next: string | null) {
+    setBusy(true);
+    setError(null);
+    setMessage(null);
+    try {
+      updateUser(await api.put<User>("/users/me/logo", { logo: next }));
+      setLogo(next);
+      setMessage(next ? "Logo saved. It prints at the top of your documents." : "Logo removed.");
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function choose(file: File | undefined) {
+    if (!file) return;
+    try {
+      await save(await shrinkLogo(file));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4">
+      <h2 className="font-semibold text-slate-900">Company logo</h2>
+      <p className="text-xs text-slate-500">Printed at the top of your estimates, contracts, change orders and reports. A wide logo on a plain or see-through background looks best.</p>
+      {/* White on purpose, in dark mode too: documents print on white paper. */}
+      <div style={{ background: "#ffffff" }} className="flex min-h-24 items-center justify-center rounded-md border border-dashed border-slate-300 p-3">
+        {logo ? <img src={logo} alt="Your company logo" className="max-h-20 max-w-full object-contain" /> : <span className="text-sm text-slate-400">No logo yet</span>}
+      </div>
+      {error && <div className="text-sm text-rose-600">{error}</div>}
+      {message && <div className="text-sm text-emerald-600">{message}</div>}
+      <div className="flex flex-wrap items-center gap-3">
+        <label className={`cursor-pointer rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white ${busy ? "opacity-50" : ""}`}>
+          {logo ? "Choose a different logo" : "Choose a logo"}
+          <input
+            type="file"
+            accept="image/*"
+            disabled={busy}
+            className="sr-only"
+            onChange={(e) => {
+              void choose(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+        </label>
+        {logo && (
+          <button type="button" disabled={busy} onClick={() => save(null)} className="text-sm font-medium text-slate-600 disabled:opacity-50">
+            Remove
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Profile() {
   const { user, updateUser } = useAuth();
   const [name, setName] = useState(user?.name ?? "");
@@ -192,6 +300,8 @@ export function Profile() {
           {savingProfile ? "Saving…" : "Save changes"}
         </button>
       </form>
+
+      <LogoCard />
 
       <form className="flex flex-col gap-3 rounded-lg border border-slate-200 bg-white p-4" onSubmit={handleCompanySubmit}>
         <h2 className="font-semibold text-slate-900">Your company</h2>

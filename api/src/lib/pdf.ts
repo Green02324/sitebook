@@ -1,6 +1,6 @@
 import type { JobCharts } from "./jobCharts";
 import { dayNumber, niceTicks } from "./jobCharts";
-import { PDFDocument, StandardFonts, rgb, type PDFPage, type PDFFont } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, type PDFPage, type PDFFont, type PDFImage } from "pdf-lib";
 import { OVERHEAD_LABEL } from "./labels";
 
 export interface ReportLine {
@@ -17,6 +17,8 @@ export interface ReportTxLine {
 }
 
 export interface ReportData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   projectName: string;
   contractorName: string;
   dateFrom: string | null;
@@ -47,6 +49,8 @@ export interface EstimateLine {
 }
 
 export interface EstimateData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   projectName: string;
   contractorName: string;
   clientName: string | null;
@@ -71,6 +75,8 @@ export interface ComparisonRowData {
 }
 
 export interface ComparisonData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   projectName: string;
   contractorName: string;
   generatedAt: string;
@@ -89,6 +95,8 @@ export interface OverheadPdfLine {
 }
 
 export interface OverheadData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   year: number;
   contractorName: string;
   generatedAt: string;
@@ -106,6 +114,8 @@ export interface AnnualSummaryProjectLine {
 }
 
 export interface AnnualSummaryData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   year: number;
   contractorName: string;
   generatedAt: string;
@@ -123,6 +133,8 @@ export interface DetailedTxLine {
 }
 
 export interface AnnualDetailedData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   year: number;
   contractorName: string;
   generatedAt: string;
@@ -138,6 +150,8 @@ export interface LedgerLine {
 }
 
 export interface AnnualLedgerData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   year: number;
   contractorName: string;
   generatedAt: string;
@@ -158,9 +172,25 @@ function formatPct(pct: number | null): string {
 
 const MARGIN = 50;
 const PAGE_SIZE: [number, number] = [612, 792]; // US Letter
-const INK = rgb(0.1, 0.1, 0.1);
-const MUTED = rgb(0.45, 0.45, 0.45);
-const RULE = rgb(0.82, 0.82, 0.82);
+// One dark navy for titles and bars, a quiet teal accent, dark-grey text that
+// stays readable in black and white, and two light tints for bands and stripes.
+const NAVY = rgb(0.106, 0.165, 0.29);
+const ACCENT = rgb(0.184, 0.435, 0.42);
+const INK = rgb(0.13, 0.15, 0.17);
+const MUTED = rgb(0.38, 0.42, 0.47);
+const RULE = rgb(0.8, 0.83, 0.86);
+const HAIR = rgb(0.9, 0.92, 0.94);
+const BAND = rgb(0.91, 0.93, 0.96);
+const STRIPE = rgb(0.965, 0.972, 0.98);
+const WHITE = rgb(1, 1, 1);
+
+// Where a document's logo and footer text come from.
+export interface PdfBrand {
+  // A "data:image/png;base64,..." or jpeg string, or null.
+  logo?: string | null;
+  // Printed small at the bottom of every page, beside the page number.
+  footer?: string | null;
+}
 
 interface Column {
   label: string;
@@ -176,14 +206,40 @@ class PdfBuilder {
   private bold!: PDFFont;
   private page!: PDFPage;
   private y = 0;
+  private logo: { image: PDFImage; width: number; height: number } | null = null;
+  private logoShown = false;
+  private footer = "";
 
-  static async create(): Promise<PdfBuilder> {
+  static async create(brand: PdfBrand = {}): Promise<PdfBuilder> {
     const b = new PdfBuilder();
     b.doc = await PDFDocument.create();
     b.font = await b.doc.embedFont(StandardFonts.Helvetica);
     b.bold = await b.doc.embedFont(StandardFonts.HelveticaBold);
+    b.footer = brand.footer ?? "";
+    // A logo that can't be read is skipped: it must never stop a document printing.
+    const match = /^data:image\/(png|jpeg);base64,(.+)$/.exec(brand.logo ?? "");
+    if (match) {
+      try {
+        const bytes = Buffer.from(match[2], "base64");
+        const image = match[1] === "png" ? await b.doc.embedPng(bytes) : await b.doc.embedJpg(bytes);
+        b.logo = { image, width: image.width, height: image.height };
+      } catch {
+        b.logo = null;
+      }
+    }
     b.addPage();
     return b;
+  }
+
+  // The logo scaled to fit a box, with its top-left at (x, top).
+  private drawLogo(x: number, top: number, maxW: number, maxH: number): number {
+    if (!this.logo) return 0;
+    const scale = Math.min(maxW / this.logo.width, maxH / this.logo.height, 1);
+    const w = this.logo.width * scale;
+    const h = this.logo.height * scale;
+    this.page.drawImage(this.logo.image, { x, y: top - h, width: w, height: h });
+    this.logoShown = true;
+    return h;
   }
 
   private addPage() {
@@ -208,19 +264,123 @@ class PdfBuilder {
       .replace(/[^\x20-\xFF‘’‚“”„–—†‡•…‰‹›€ŒœŠšŸŽžƒˆ˜™]/g, "");
   }
 
+  // A document title in navy. On the first page the company logo sits above
+  // it, for documents that don't use the full letterhead.
   heading(text: string, size = 20) {
     text = this.safe(text);
     this.ensureSpace();
-    this.page.drawText(text, { x: MARGIN, y: this.y, size, font: this.bold, color: INK });
-    this.y -= size + 8;
+    if (!this.logoShown && this.logo && size >= 16) {
+      // Room for the title's own height as well, since its baseline is where y points.
+      this.y -= this.drawLogo(MARGIN, this.y, 170, 48) + 14 + size * 0.75;
+    }
+    this.page.drawText(text, { x: MARGIN, y: this.y, size, font: this.bold, color: NAVY });
+    this.y -= size + 6;
+    if (size >= 16) {
+      this.page.drawLine({ start: { x: MARGIN, y: this.y + 2 }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y + 2 }, thickness: 1.5, color: NAVY });
+      this.y -= 10;
+    }
   }
 
-  subheading(text: string, size = 13) {
+  // A section title: navy, with a thin rule under it. Kept with what follows.
+  subheading(text: string, size = 11.5) {
     text = this.safe(text);
-    this.ensureSpace();
-    this.y -= 6;
-    this.page.drawText(text, { x: MARGIN, y: this.y, size, font: this.bold, color: INK });
-    this.y -= size + 6;
+    this.ensureSpace(MARGIN + 70);
+    this.y -= 10;
+    this.page.drawText(text.toUpperCase(), { x: MARGIN, y: this.y, size: size - 1, font: this.bold, color: NAVY });
+    this.y -= 5;
+    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y }, thickness: 0.8, color: ACCENT });
+    this.y -= size + 2;
+  }
+
+  // The company letterhead and what the document is: logo and contact details
+  // on the left, the document title and its number, dates and so on at right.
+  letterhead(o: { name: string; lines: (string | null | undefined)[]; title: string; meta: [string, string | null | undefined][] }) {
+    const right = PAGE_SIZE[0] - MARGIN;
+    const top = this.y;
+    let leftY = top;
+    if (this.logo) leftY -= this.drawLogo(MARGIN, top, 190, 52) + 8;
+    // With no logo the company name is the mark; with one it still labels the details.
+    const name = this.safe(o.name);
+    const nameSize = this.logo ? 13 : 18;
+    this.page.drawText(name, { x: MARGIN, y: leftY - nameSize, size: nameSize, font: this.bold, color: NAVY });
+    leftY -= nameSize + 6;
+    for (const raw of o.lines) {
+      if (!raw) continue;
+      for (const line of this.wrap(this.safe(raw), 290, 9)) {
+        this.page.drawText(line, { x: MARGIN, y: leftY - 9, size: 9, font: this.font, color: MUTED });
+        leftY -= 12;
+      }
+    }
+
+    // The title shrinks until it fits beside the company block.
+    const title = this.safe(o.title.toUpperCase());
+    let titleSize = 22;
+    while (titleSize > 11 && this.bold.widthOfTextAtSize(title, titleSize) > 215) titleSize -= 1;
+    this.page.drawText(title, { x: right - this.bold.widthOfTextAtSize(title, titleSize), y: top - titleSize, size: titleSize, font: this.bold, color: NAVY });
+    let rightY = top - titleSize - 10;
+    for (const [label, value] of o.meta) {
+      if (!value) continue;
+      const v = this.safe(value);
+      const vw = this.bold.widthOfTextAtSize(v, 9.5);
+      this.page.drawText(v, { x: right - vw, y: rightY - 9, size: 9.5, font: this.bold, color: INK });
+      const lw = this.font.widthOfTextAtSize(`${label}  `, 9);
+      this.page.drawText(`${label}  `, { x: right - vw - lw, y: rightY - 9, size: 9, font: this.font, color: MUTED });
+      rightY -= 14;
+    }
+
+    this.y = Math.min(leftY, rightY) - 6;
+    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: right, y: this.y }, thickness: 2, color: NAVY });
+    this.y -= 14;
+  }
+
+  // Two or three labelled blocks side by side on a light panel: who the work is
+  // for, where it is, and which job it is.
+  parties(blocks: { label: string; lines: (string | null | undefined)[] }[]) {
+    const shown = blocks.filter((blk) => blk.lines.some(Boolean));
+    if (shown.length === 0) return;
+    const gutter = 14;
+    const panelW = PAGE_SIZE[0] - MARGIN * 2;
+    const colW = (panelW - 24 - gutter * (shown.length - 1)) / shown.length;
+    const wrapped = shown.map((blk) => blk.lines.filter(Boolean).flatMap((l, i) => this.wrap(this.safe(l as string), colW, i === 0 ? 10.5 : 9.5, i === 0 ? this.bold : this.font)));
+    const rows = Math.max(...wrapped.map((w) => w.length));
+    const height = 14 + 12 + rows * 13 + 8;
+    this.ensureSpace(MARGIN + height);
+    const top = this.y;
+    this.page.drawRectangle({ x: MARGIN, y: top - height, width: panelW, height, color: STRIPE, borderColor: HAIR, borderWidth: 0.6 });
+    shown.forEach((blk, i) => {
+      const x = MARGIN + 12 + i * (colW + gutter);
+      this.page.drawText(this.safe(blk.label.toUpperCase()), { x, y: top - 15, size: 7.5, font: this.bold, color: ACCENT });
+      wrapped[i].forEach((line, n) =>
+        this.page.drawText(line, { x, y: top - 29 - n * 13, size: n === 0 ? 10.5 : 9.5, font: n === 0 ? this.bold : this.font, color: n === 0 ? INK : MUTED }),
+      );
+    });
+    this.y -= height + 10;
+  }
+
+  // A light band across the page, for the name of a phase and its price.
+  band(title: string, amount?: string) {
+    this.ensureSpace(MARGIN + 60);
+    this.y -= 4;
+    this.page.drawRectangle({ x: MARGIN, y: this.y - 6, width: PAGE_SIZE[0] - MARGIN * 2, height: 21, color: BAND });
+    this.page.drawRectangle({ x: MARGIN, y: this.y - 6, width: 3, height: 21, color: NAVY });
+    this.page.drawText(this.safe(title), { x: MARGIN + 11, y: this.y, size: 10.5, font: this.bold, color: NAVY });
+    if (amount) {
+      const a = this.safe(amount);
+      this.page.drawText(a, { x: PAGE_SIZE[0] - MARGIN - 8 - this.bold.widthOfTextAtSize(a, 10.5), y: this.y, size: 10.5, font: this.bold, color: NAVY });
+    }
+    this.y -= 24;
+  }
+
+  // The figure the page is about, on a solid navy bar so it is the first thing seen.
+  totalBar(label: string, amount: string) {
+    this.ensureSpace(MARGIN + 50);
+    this.y -= 10;
+    const height = 30;
+    this.page.drawRectangle({ x: MARGIN, y: this.y - 10, width: PAGE_SIZE[0] - MARGIN * 2, height, color: NAVY });
+    this.page.drawText(this.safe(label), { x: MARGIN + 12, y: this.y, size: 11, font: this.bold, color: WHITE });
+    const a = this.safe(amount);
+    this.page.drawText(a, { x: PAGE_SIZE[0] - MARGIN - 12 - this.bold.widthOfTextAtSize(a, 15), y: this.y - 1, size: 15, font: this.bold, color: WHITE });
+    this.y -= height + 8;
   }
 
   text(str: string, opts: { size?: number; color?: ReturnType<typeof rgb> } = {}) {
@@ -240,38 +400,58 @@ class PdfBuilder {
     amount = this.safe(amount);
     this.ensureSpace();
     const f = opts.bold ? this.bold : this.font;
-    this.page.drawText(label, { x: MARGIN, y: this.y, size: 11, font: f, color: INK });
-    const w = f.widthOfTextAtSize(amount, 11);
-    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - w, y: this.y, size: 11, font: f, color: INK });
-    this.y -= 17;
+    // Long labels wrap short of the amount instead of running into it.
+    const aw = f.widthOfTextAtSize(amount, 11);
+    const lines = this.wrap(label, PAGE_SIZE[0] - MARGIN * 2 - aw - 16, 11, f);
+    lines.forEach((line, i) => this.page.drawText(line, { x: MARGIN, y: this.y - i * 13, size: 11, font: f, color: INK }));
+    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - aw, y: this.y, size: 11, font: f, color: INK });
+    this.y -= 13 * (lines.length - 1) + 6;
+    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y }, thickness: 0.4, color: HAIR });
+    this.y -= 13;
   }
 
-  table(columns: Column[], rows: string[][]) {
-    this.ensureSpace(MARGIN + 40);
-    let x = MARGIN;
-    for (const col of columns) {
-      this.drawCell(col.label, x, col.width, col.align, true);
-      x += col.width;
-    }
-    this.y -= 14;
+  // `totalRow` makes the last row a bold, shaded total line.
+  table(columns: Column[], rows: string[][], opts: { totalRow?: boolean } = {}) {
+    this.ensureSpace(MARGIN + 50);
     const tableWidth = columns.reduce((s, c) => s + c.width, 0);
-    this.page.drawLine({ start: { x: MARGIN, y: this.y + 5 }, end: { x: MARGIN + tableWidth, y: this.y + 5 }, thickness: 0.5, color: RULE });
-    this.y -= 4;
+    // A shaded header row; repeated when the table runs onto another page.
+    const drawHeader = () => {
+      this.page.drawRectangle({ x: MARGIN, y: this.y - 5, width: tableWidth, height: 17, color: BAND });
+      let hx = MARGIN;
+      for (const col of columns) {
+        this.drawCell(col.label, hx + (col.align === "right" ? -4 : 4), col.width, col.align, true);
+        hx += col.width;
+      }
+      this.y -= 19;
+    };
+    drawHeader();
 
     if (rows.length === 0) {
       this.text("None", { size: 10 });
       return;
     }
 
-    for (const rowCells of rows) {
-      this.ensureSpace();
-      x = MARGIN;
+    rows.forEach((rowCells, n) => {
+      if (this.y < MARGIN + 30) {
+        this.addPage();
+        drawHeader();
+      }
+      const isTotal = Boolean(opts.totalRow) && n === rows.length - 1;
+      // Every other row is tinted so the eye can follow it across.
+      if (isTotal) {
+        this.page.drawLine({ start: { x: MARGIN, y: this.y + 10.5 }, end: { x: MARGIN + tableWidth, y: this.y + 10.5 }, thickness: 0.8, color: NAVY });
+        this.page.drawRectangle({ x: MARGIN, y: this.y - 4.5, width: tableWidth, height: 15, color: BAND });
+      } else if (n % 2 === 1) {
+        this.page.drawRectangle({ x: MARGIN, y: this.y - 4.5, width: tableWidth, height: 15, color: STRIPE });
+      }
+      let x = MARGIN;
       for (let i = 0; i < columns.length; i++) {
-        this.drawCell(rowCells[i] ?? "", x, columns[i].width, columns[i].align, false);
+        this.drawCell(rowCells[i] ?? "", x + (columns[i].align === "right" ? -4 : 4), columns[i].width, columns[i].align, isTotal);
         x += columns[i].width;
       }
       this.y -= 15;
-    }
+    });
+    this.y -= 4;
   }
 
   private drawCell(text: string, x: number, width: number, align: "left" | "right" = "left", bold = false) {
@@ -287,7 +467,7 @@ class PdfBuilder {
     }
     const textWidth = f.widthOfTextAtSize(text, size);
     const drawX = align === "right" ? x + width - textWidth : x;
-    this.page.drawText(text, { x: drawX, y: this.y, size, font: f, color: bold ? INK : rgb(0.2, 0.2, 0.2) });
+    this.page.drawText(text, { x: drawX, y: this.y, size, font: f, color: bold ? NAVY : INK });
   }
 
   // One time-log entry: date, hours, rate and amount on the first line, then
@@ -398,17 +578,16 @@ class PdfBuilder {
 
   // The headings over a run of estimate lines.
   itemHeads() {
-    this.ensureSpace(MARGIN + 30);
+    this.ensureSpace(MARGIN + 40);
     const right = PAGE_SIZE[0] - MARGIN;
+    this.page.drawRectangle({ x: MARGIN, y: this.y - 5, width: right - MARGIN, height: 16, color: BAND });
     const draw = (text: string, x: number, alignRight = false) =>
-      this.page.drawText(text, { x: alignRight ? right - this.bold.widthOfTextAtSize(text, 8.5) : x, y: this.y, size: 8.5, font: this.bold, color: MUTED });
-    draw("ITEM", MARGIN);
+      this.page.drawText(text, { x: alignRight ? right - 6 - this.bold.widthOfTextAtSize(text, 8.5) : x, y: this.y, size: 8.5, font: this.bold, color: NAVY });
+    draw("ITEM", MARGIN + 6);
     draw("TYPE", MARGIN + 350);
     draw("QUOTE", MARGIN + 410);
     draw("AMOUNT", 0, true);
-    this.y -= 5;
-    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: right, y: this.y }, thickness: 0.5, color: RULE });
-    this.y -= 12;
+    this.y -= 20;
   }
 
   // One estimate line: an indented, wrapped title with its type, Quote In mark
@@ -423,8 +602,11 @@ class PdfBuilder {
     if (row.type) this.page.drawText(this.safe(row.type), { x: MARGIN + 350, y: this.y, size: 9, font: this.font, color: MUTED });
     if (row.quoted) this.page.drawText("Quote In", { x: MARGIN + 410, y: this.y, size: 9, font: this.bold, color: rgb(0.02, 0.47, 0.27) });
     const amount = this.safe(row.amount);
-    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - font.widthOfTextAtSize(amount, size), y: this.y, size, font, color: INK });
-    this.y -= 13 * lines.length + 3;
+    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - 6 - font.widthOfTextAtSize(amount, size), y: this.y, size, font, color: INK });
+    this.y -= 13 * lines.length;
+    // A fine rule between lines, like the ruled lines of a ledger.
+    this.page.drawLine({ start: { x: MARGIN, y: this.y + 4 }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y + 4 }, thickness: 0.4, color: HAIR });
+    this.y -= 5;
   }
 
   // A private note under a line, one paragraph per line break.
@@ -482,20 +664,31 @@ class PdfBuilder {
     this.y -= 6;
   }
 
+  // Every page gets a footer rule, the document's footer text and "Page 1 of 3".
   save(): Promise<Uint8Array> {
+    const pages = this.doc.getPages();
+    const right = PAGE_SIZE[0] - MARGIN;
+    pages.forEach((page, i) => {
+      page.drawLine({ start: { x: MARGIN, y: 40 }, end: { x: right, y: 40 }, thickness: 0.5, color: RULE });
+      const label = `Page ${i + 1} of ${pages.length}`;
+      page.drawText(label, { x: right - this.font.widthOfTextAtSize(label, 8), y: 28, size: 8, font: this.font, color: MUTED });
+      let footer = this.safe(this.footer);
+      while (footer.length > 1 && this.font.widthOfTextAtSize(footer, 8) > right - MARGIN - 90) footer = footer.slice(0, -1);
+      if (footer) page.drawText(footer, { x: MARGIN, y: 28, size: 8, font: this.font, color: MUTED });
+    });
     return this.doc.save();
   }
 }
 
 export async function buildProjectReportPdf(data: ReportData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Project report  |  ${data.projectName}` });
 
-  b.heading(data.projectName);
-  b.text(`Contractor: ${data.contractorName}`);
   const range = data.dateFrom || data.dateTo ? `${data.dateFrom ?? "Start"} – ${data.dateTo ?? "Present"}` : "All time";
-  b.text(`Date range: ${range}`);
-  b.text(`Generated: ${data.generatedAt}`);
-  b.gap(12);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Project Report", meta: [["Prepared", data.generatedAt]] });
+  b.parties([
+    { label: "Project", lines: [data.projectName] },
+    { label: "Date range", lines: [range] },
+  ]);
 
   b.subheading("Credits by Category");
   let totalCredits = 0;
@@ -541,14 +734,14 @@ export async function buildProjectReportPdf(data: ReportData): Promise<Uint8Arra
 // sheet that gets handed to a client, so the profit calculator's figures must
 // never reach it.
 export async function buildEstimatePdf(data: EstimateData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Estimate  |  ${data.projectName}` });
 
-  b.heading(data.projectName);
-  b.text(`Contractor: ${data.contractorName}`);
-  if (data.clientName) b.text(`Client: ${data.clientName}`);
-  if (data.address) b.text(data.address);
-  b.text(`Generated: ${data.generatedAt}`);
-  b.gap(12);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Estimate", meta: [["Prepared", data.generatedAt]] });
+  b.parties([
+    { label: "Client", lines: [data.clientName] },
+    { label: "Project address", lines: [data.address] },
+    { label: "Project", lines: [data.projectName] },
+  ]);
 
   b.subheading("Estimated Cost");
   b.table(
@@ -590,11 +783,10 @@ export async function buildEstimatePdf(data: EstimateData): Promise<Uint8Array> 
 }
 
 export async function buildComparisonPdf(data: ComparisonData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Estimate vs actual  |  ${data.projectName}` });
 
-  b.heading(`${data.projectName} — Estimate vs Actual`);
-  b.text(`Contractor: ${data.contractorName}`);
-  b.text(`Generated: ${data.generatedAt}`);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Estimate vs Actual", meta: [["Prepared", data.generatedAt]] });
+  b.parties([{ label: "Project", lines: [data.projectName] }]);
   b.gap(12);
 
   b.subheading("Costs by Category");
@@ -641,11 +833,9 @@ export async function buildComparisonPdf(data: ComparisonData): Promise<Uint8Arr
 }
 
 export async function buildOverheadPdf(data: OverheadData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  ${OVERHEAD_LABEL}  |  ${data.year}` });
 
-  b.heading(`${OVERHEAD_LABEL} — ${data.year}`);
-  b.text(`Contractor: ${data.contractorName}`);
-  b.text(`Generated: ${data.generatedAt}`);
+  b.letterhead({ name: data.contractorName, lines: [], title: OVERHEAD_LABEL, meta: [["Year", String(data.year)], ["Prepared", data.generatedAt]] });
   b.gap(12);
 
   b.table(
@@ -666,11 +856,9 @@ export async function buildOverheadPdf(data: OverheadData): Promise<Uint8Array> 
 }
 
 export async function buildAnnualSummaryPdf(data: AnnualSummaryData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  ${data.year} Annual Summary` });
 
-  b.heading(`${data.year} Annual Summary`);
-  b.text(`Contractor: ${data.contractorName}`);
-  b.text(`Generated: ${data.generatedAt}`);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Annual Summary", meta: [["Year", String(data.year)], ["Prepared", data.generatedAt]] });
   b.gap(12);
 
   b.table(
@@ -703,11 +891,9 @@ export async function buildAnnualSummaryPdf(data: AnnualSummaryData): Promise<Ui
 }
 
 export async function buildAnnualDetailedPdf(data: AnnualDetailedData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  ${data.year} Detailed Expense Report` });
 
-  b.heading(`${data.year} Detailed Expense Report`);
-  b.text(`Contractor: ${data.contractorName}`);
-  b.text(`Generated: ${data.generatedAt}`);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Detailed Expense Report", meta: [["Year", String(data.year)], ["Prepared", data.generatedAt]] });
   b.gap(12);
 
   const columns: Column[] = [
@@ -739,11 +925,9 @@ export async function buildAnnualDetailedPdf(data: AnnualDetailedData): Promise<
 }
 
 export async function buildAnnualLedgerPdf(data: AnnualLedgerData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  ${data.year} Annual Ledger` });
 
-  b.heading(`${data.year} Annual Ledger`);
-  b.text(`Contractor: ${data.contractorName}`);
-  b.text(`Generated: ${data.generatedAt}`);
+  b.letterhead({ name: data.contractorName, lines: [], title: "Annual Ledger", meta: [["Year", String(data.year)], ["Prepared", data.generatedAt]] });
   b.gap(12);
 
   const columns: Column[] = [
@@ -798,6 +982,8 @@ export interface ConsultingPdfSection {
 }
 
 export interface ConsultingPdfData {
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
   consultantName: string;
   engagementName: string;
   clientName: string | null;
@@ -822,14 +1008,13 @@ function formatHours(minutes: number): string {
 }
 
 export async function buildConsultingPdf(data: ConsultingPdfData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.consultantName}  |  ${data.engagementName}` });
 
-  b.heading(data.engagementName);
-  b.text(data.scopeLabel, { size: 12, color: INK });
-  if (data.clientName) b.text(`Client: ${data.clientName}`);
-  b.text(`Consultant: ${data.consultantName}`);
-  b.text(`Prepared: ${data.generatedAt}`);
-  b.gap(10);
+  b.letterhead({ name: data.consultantName, lines: [], title: "Time Log", meta: [["Prepared", data.generatedAt]] });
+  b.parties([
+    { label: "Client", lines: [data.clientName] },
+    { label: "Engagement", lines: [data.engagementName, data.scopeLabel] },
+  ]);
 
   for (const section of data.sections) {
     b.subheading(section.title);
@@ -910,6 +1095,8 @@ export interface ClientDocumentData {
   changeOrders: { code: string; description: string; priceCents: number }[];
   payments: { label: string; dueWhen: string; amountCents: number }[];
   terms: string[];
+  // The company logo as a data URL, when one is saved.
+  logo?: string | null;
 }
 
 // What the client sees: the scope phase by phase, one price, and either the
@@ -917,58 +1104,52 @@ export interface ClientDocumentData {
 // labor/material split, profit, contingency and private notes are never passed
 // in, so none can leak into it.
 export async function buildClientDocumentPdf(data: ClientDocumentData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const company = data.contractor.company ?? data.contractor.name;
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${company}  |  ${data.kind === "CONTRACT" ? "Home Improvement Contract" : "Estimate"}  |  ${data.projectName}` });
   const c = data.contractor;
   const contract = data.kind === "CONTRACT";
 
   // Who is offering the work, with the registration numbers up front.
-  b.heading(c.company ?? c.name, 18);
-  const contact = [c.company ? c.name : null, c.address, c.phone].filter(Boolean).join("   |   ");
-  if (contact) b.text(contact);
-  const ids = [c.hic ? `HIC Registration #: ${c.hic}` : null, c.csl ? `CS License #: ${c.csl}` : null].filter(Boolean).join("     ");
-  if (ids) b.text(ids, { color: INK });
-
-  b.gap(8);
-  b.heading(contract ? "Home Improvement Contract" : "Estimate", 16);
-  b.text(data.projectName, { size: 13, color: INK });
-  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
-  if (data.clientNames.length > 0) b.text(`${contract ? "Homeowner" : "Client"}: ${data.clientNames.join(", ")}`);
-  if (data.address) b.text(`${contract ? "Property" : "Project address"}: ${data.address}`);
-  b.text(`Date: ${data.dateText}`);
+  b.letterhead({
+    name: company,
+    lines: [c.company ? c.name : null, c.address, c.phone, c.hic ? `HIC Registration #: ${c.hic}` : null, c.csl ? `CS License #: ${c.csl}` : null],
+    title: contract ? "Home Improvement Contract" : "Estimate",
+    meta: [
+      ["Date", data.dateText],
+      ["Job #", data.jobNumber],
+    ],
+  });
+  b.parties([
+    { label: contract ? "Homeowner" : "Prepared for", lines: data.clientNames },
+    { label: contract ? "Property" : "Project address", lines: [data.address] },
+    { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
+  ]);
   if (data.summary) {
-    b.gap(8);
     b.subheading("Project summary");
     b.paragraph(data.summary);
   }
 
-  b.gap(8);
   b.subheading("Scope of work");
   for (const phase of data.phases) {
-    b.gap(4);
-    b.keep(70);
-    const title = `Phase ${phase.number}: ${phase.name}`;
-    if (phase.priceCents === null) b.text(title, { size: 11, color: INK });
-    else b.row(title, formatCents(phase.priceCents), { bold: true });
+    b.keep(80);
+    b.band(`Phase ${phase.number}: ${phase.name}`, phase.priceCents === null ? undefined : formatCents(phase.priceCents));
     for (const trade of phase.trades) {
       b.itemRow({ indent: 1, text: `${trade.number}  ${trade.name}`, amount: "", bold: true, wide: true });
       for (const line of trade.lines) b.itemRow({ indent: line.level + 1, text: `${line.number}  ${line.title}`, amount: "", wide: true });
     }
   }
 
-  b.gap(10);
-  b.rule();
-  b.row(contract ? "Total contract price (including all finance charges)" : "Total project price", formatCents(data.totalCents), { bold: true });
+  b.gap(8);
+  b.totalBar(contract ? "Total contract price (including all finance charges)" : "Total project price", formatCents(data.totalCents));
 
   // A contract is the original scope; change orders are separate forms signed after it.
   if (!contract && data.changeOrders.length > 0) {
-    b.gap(8);
     b.subheading("Change orders");
     for (const o of data.changeOrders) {
       b.row(o.code, formatCents(o.priceCents), { bold: true });
       b.paragraph(o.description);
     }
-    b.rule();
-    b.row("Total with change orders", formatCents(data.totalCents + data.changeOrders.reduce((s, o) => s + o.priceCents, 0)), { bold: true });
+    b.totalBar("Total with change orders", formatCents(data.totalCents + data.changeOrders.reduce((s, o) => s + o.priceCents, 0)));
   }
 
   if (contract) {
@@ -1010,8 +1191,9 @@ export async function buildClientDocumentPdf(data: ClientDocumentData): Promise<
   }
 
   if (contract) {
-    b.gap(8);
-    b.keep(120);
+    // The signing paragraph and the signatures stay on one page: a signature
+    // alone on a page, away from what it signs, is a classic contract flaw.
+    b.keep(430);
     b.subheading("Contract acceptance");
     b.statement(
       "Upon signing, this document becomes a binding contract under law. Unless otherwise noted in this document, this contract does not place any lien or other security interest on the residence. No work can begin before this contract is signed and the owner has received a copy of it. Any change to this contract must be in writing and agreed to by both parties. Two identical copies must be signed: one for the homeowner and one for the contractor.",
@@ -1030,6 +1212,7 @@ export async function buildClientDocumentPdf(data: ClientDocumentData): Promise<
       { bold: true, size: 10 },
     );
     b.keep(190);
+    b.gap(8);
     b.statement("DO NOT SIGN THIS CONTRACT IF THERE ARE ANY BLANK SPACES", { bold: true, size: 11 });
     for (const name of data.clientNames.length ? data.clientNames : [""]) b.signature(name ? `Homeowner signature: ${name}` : "Homeowner signature");
     b.signature(`Contractor signature: ${c.company ?? c.name}${c.company ? `, by ${c.name}` : ""}`);
@@ -1088,6 +1271,7 @@ export interface InternalEstimateData {
   }[];
   changeOrders: { code: string; description: string; costCents: number; priceCents: number; dueWhen: string }[];
   schedule: { label: string; dueWhen: string; amountCents: number }[];
+  logo?: string | null;
 }
 
 const KIND_NAMES: Record<string, string> = { LABOR: "Labor", MATERIAL: "Material", OTHER: "Other" };
@@ -1096,36 +1280,39 @@ const KIND_NAMES: Record<string, string> = { LABOR: "Labor", MATERIAL: "Material
 // figure, notes, which prices are real quotes, profit, contingency and the
 // payment schedule. Not for the client: it shows cost and profit.
 export async function buildInternalEstimatePdf(data: InternalEstimateData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Internal estimate, not for the client  |  ${data.projectName}` });
   const t = data.totals;
 
-  b.heading(data.projectName);
-  b.text("Internal estimate (not for the client)", { size: 13, color: INK });
-  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
-  b.text(`Contractor: ${data.contractorName}`);
-  if (data.licenses) b.text(data.licenses);
-  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
-  if (data.address) b.text(data.address);
-  b.text(`Prepared: ${data.generatedAt}`);
+  b.letterhead({
+    name: data.contractorName,
+    lines: [data.licenses, "Not for the client: shows cost and profit"],
+    title: "Internal Estimate",
+    meta: [
+      ["Prepared", data.generatedAt],
+      ["Job #", data.jobNumber],
+    ],
+  });
+  b.parties([
+    { label: "Client", lines: data.clientNames },
+    { label: "Project address", lines: [data.address] },
+    { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
+  ]);
   if (data.summary) {
-    b.gap(6);
     b.subheading("Project summary");
     b.paragraph(data.summary);
   }
 
-  b.gap(8);
   b.subheading("Summary");
   b.row("Estimated cost", formatCents(t.costCents));
   b.row("Profit", formatCents(t.profitCents));
   b.row("Contingency", formatCents(t.contingencyCents));
-  b.rule();
-  b.row("Client price", formatCents(t.priceCents), { bold: true });
+  b.totalBar("Client price", formatCents(t.priceCents));
   if (t.changePriceCents > 0) b.text(`Includes ${formatCents(t.changePriceCents)} of change orders.`, { size: 9 });
 
   for (const phase of data.phases) {
-    b.gap(10);
-    b.keep(90);
-    b.row(`Phase ${phase.number}: ${phase.name}`, formatCents(phase.priceCents), { bold: true });
+    b.gap(6);
+    b.keep(110);
+    b.band(`Phase ${phase.number}: ${phase.name}`, formatCents(phase.priceCents));
     if (phase.trades.length === 0) {
       b.text("Nothing in this phase yet.", { size: 10 });
       continue;
@@ -1155,7 +1342,6 @@ export async function buildInternalEstimatePdf(data: InternalEstimateData): Prom
     }
     b.gap(4);
     b.keep(90);
-    b.rule();
     b.row("Cost", formatCents(phase.costCents));
     b.row("Profit", formatCents(phase.profitCents));
     b.row("Contingency", formatCents(phase.contingencyCents));
@@ -1163,7 +1349,6 @@ export async function buildInternalEstimatePdf(data: InternalEstimateData): Prom
   }
 
   if (data.changeOrders.length > 0) {
-    b.gap(12);
     b.subheading("Change orders");
     for (const o of data.changeOrders) {
       b.row(`${o.code}  (your cost ${formatCents(o.costCents)}, due ${o.dueWhen})`, formatCents(o.priceCents), { bold: true });
@@ -1172,7 +1357,6 @@ export async function buildInternalEstimatePdf(data: InternalEstimateData): Prom
   }
 
   if (data.schedule.length > 0) {
-    b.gap(12);
     b.subheading("Payment schedule");
     for (const s of data.schedule) b.row(`${s.label}  (${s.dueWhen})`, formatCents(s.amountCents));
   }
@@ -1195,40 +1379,43 @@ export interface ChangeOrderData {
   originalCents: number;
   earlierCents: number;
   priceCents: number;
+  logo?: string | null;
 }
 
 // The form the client signs to approve added work.
 export async function buildChangeOrderPdf(data: ChangeOrderData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Change Order ${data.code}  |  ${data.projectName}` });
 
-  b.heading(`Change Order ${data.code}`);
-  b.text(data.projectName, { size: 13, color: INK });
-  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
-  b.text(`Contractor: ${data.contractorName}`);
-  if (data.licenses) b.text(data.licenses);
-  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
-  if (data.address) b.text(data.address);
-  b.text(`Date: ${data.date}`);
+  b.letterhead({
+    name: data.contractorName,
+    lines: [data.licenses],
+    title: "Change Order",
+    meta: [
+      ["No.", data.code],
+      ["Date", data.date],
+    ],
+  });
+  b.parties([
+    { label: "Client", lines: data.clientNames },
+    { label: "Project address", lines: [data.address] },
+    { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
+  ]);
 
-  b.gap(8);
   b.subheading("Description of change");
   b.text(data.phase, { size: 10 });
   for (const line of data.description.split(/\r?\n/)) if (line.trim()) b.remark(line, INK);
 
-  b.gap(8);
   b.subheading("Price and payment");
   b.row("Price of this change", formatCents(data.priceCents), { bold: true });
   b.row("Payment due", data.dueWhen);
 
-  b.gap(8);
   b.subheading("Contract total");
   b.row("Original contract price", formatCents(data.originalCents));
   b.row("Earlier change orders", formatCents(data.earlierCents));
   b.row("This change order", formatCents(data.priceCents));
-  b.rule();
-  b.row("New contract total", formatCents(data.originalCents + data.earlierCents + data.priceCents), { bold: true });
+  b.totalBar("New contract total", formatCents(data.originalCents + data.earlierCents + data.priceCents));
 
-  b.gap(14);
+  b.gap(8);
   b.remark(
     "By signing below, the client approves the change described above and agrees to pay the price shown on the terms shown. All other terms of the original agreement stay the same.",
     INK,
@@ -1500,25 +1687,31 @@ export interface JobReportData {
   address: string | null;
   generatedAt: string;
   job: Awaited<ReturnType<typeof import("./job").loadJob>>;
+  logo?: string | null;
 }
 
 // The full internal record of a job. Not for the client: it shows cost,
 // profit and private estimating notes.
 export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array> {
-  const b = await PdfBuilder.create();
+  const b = await PdfBuilder.create({ logo: data.logo, footer: `${data.contractorName}  |  Job report, internal  |  ${data.projectName}` });
   const { job } = data;
   const t = job.totals;
 
-  b.heading(data.projectName);
-  b.text("Job report (internal)", { size: 13, color: INK });
-  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
-  b.text(`Contractor: ${data.contractorName}`);
-  if (data.licenses) b.text(data.licenses);
-  if (data.clientName) b.text(`Client: ${data.clientName}`);
-  if (data.address) b.text(data.address);
-  b.text(`Prepared: ${data.generatedAt}`);
+  b.letterhead({
+    name: data.contractorName,
+    lines: [data.licenses, "Internal: shows cost and profit"],
+    title: "Job Report",
+    meta: [
+      ["Prepared", data.generatedAt],
+      ["Job #", data.jobNumber],
+    ],
+  });
+  b.parties([
+    { label: "Client", lines: [data.clientName] },
+    { label: "Project address", lines: [data.address] },
+    { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
+  ]);
 
-  b.gap(8);
   b.subheading("Summary");
   b.row("Estimated cost", formatCents(t.estimateCostCents));
   b.row("Profit", formatCents(t.profitCents));
@@ -1534,7 +1727,6 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
 
   drawJobCharts(b, job.charts);
 
-  b.gap(8);
   b.subheading("Projected against actual cost");
   const GOOD = rgb(0.02, 0.47, 0.27);
   const BAD = rgb(0.75, 0.07, 0.17);
@@ -1563,7 +1755,6 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     true,
   );
 
-  b.gap(8);
   b.subheading("By phase and category");
   const columns = [
     { label: "Phase / category", width: 162 },
@@ -1576,8 +1767,8 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   for (const [index, phase] of job.phases.entries()) {
     const used = phase.trades.filter((x) => x.estimateCents || x.costCents || x.paidCents);
     if (used.length === 0 && !phase.costCents) continue;
-    b.gap(4);
-    b.text(`Phase ${index + 1}: ${phase.name}`, { size: 11, color: INK });
+    b.keep(110);
+    b.band(`Phase ${index + 1}: ${phase.name}`);
     const line = (label: string, estimate: number, actual: number, price: number, paid: number) => [
       label,
       formatCents(estimate),
@@ -1603,7 +1794,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
           ]),
       ]),
       line("Phase total", phase.estimateCents, phase.costCents, phase.priceCents, phase.paidCents),
-    ]);
+    ], { totalRow: true });
     b.row(`${phase.name}: profit if no more costs`, formatCents(phase.projectedCents));
   }
   if (t.unassignedCostCents > 0) b.row("Costs not assigned to a phase", formatCents(t.unassignedCostCents), { bold: true });

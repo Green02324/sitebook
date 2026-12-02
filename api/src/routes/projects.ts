@@ -340,6 +340,7 @@ router.get(
     const pdfBytes = await buildEstimatePdf({
       projectName: req.project!.name,
       contractorName: contractorDisplay(owner),
+      logo: owner?.companyLogo,
       clientName: req.project!.clientName,
       address: req.project!.address,
       generatedAt: new Date().toISOString().slice(0, 10),
@@ -368,6 +369,7 @@ router.get(
     const pdfBytes = await buildComparisonPdf({
       projectName: req.project!.name,
       contractorName: contractorDisplay(owner),
+      logo: owner?.companyLogo,
       generatedAt: new Date().toISOString().slice(0, 10),
       rows,
       totalEstimateDebitCents: rows.reduce((s, r) => s + r.estimateDebitCents, 0),
@@ -481,6 +483,7 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
   return {
     projectName: req.project!.name,
     contractorName: contractorDisplay(owner),
+    logo: owner?.companyLogo,
     dateFrom: dateFrom ?? null,
     dateTo: dateTo ?? null,
     transactions: detailed

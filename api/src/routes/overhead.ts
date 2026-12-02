@@ -120,6 +120,7 @@ router.get(
     const pdfBytes = await buildOverheadPdf({
       year,
       contractorName: owner?.name ?? "Unknown",
+      logo: owner?.companyLogo,
       generatedAt: new Date().toISOString().slice(0, 10),
       expenses: expenses.map((e) => ({
         date: e.date.toISOString().slice(0, 10),

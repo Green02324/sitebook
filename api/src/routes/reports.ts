@@ -37,6 +37,12 @@ async function contractorName(userId: string): Promise<string> {
   return user?.name ?? "Unknown";
 }
 
+// The logo is only for printing, so it is added at the PDF call rather than sent with the screen data.
+async function logoFor(userId: string): Promise<string | null> {
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { companyLogo: true } });
+  return user?.companyLogo ?? null;
+}
+
 async function buildSummary(userId: string, req: Request): Promise<AnnualSummaryData> {
   const { year, yearStart, yearEnd } = yearRange(req);
 
@@ -171,7 +177,7 @@ router.get(
   "/annual/summary/pdf",
   ah(async (req, res) => {
     const data = await buildSummary(req.effectiveUserId!, req);
-    const pdfBytes = await buildAnnualSummaryPdf(data);
+    const pdfBytes = await buildAnnualSummaryPdf({ ...data, logo: await logoFor(req.effectiveUserId!) });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${data.year}-annual-summary.pdf"`);
     res.send(Buffer.from(pdfBytes));
@@ -186,7 +192,7 @@ router.get(
   "/annual/detailed/pdf",
   ah(async (req, res) => {
     const data = await buildDetailed(req.effectiveUserId!, req);
-    const pdfBytes = await buildAnnualDetailedPdf(data);
+    const pdfBytes = await buildAnnualDetailedPdf({ ...data, logo: await logoFor(req.effectiveUserId!) });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${data.year}-annual-detailed.pdf"`);
     res.send(Buffer.from(pdfBytes));
@@ -201,7 +207,7 @@ router.get(
   "/annual/ledger/pdf",
   ah(async (req, res) => {
     const data = await buildLedger(req.effectiveUserId!, req);
-    const pdfBytes = await buildAnnualLedgerPdf(data);
+    const pdfBytes = await buildAnnualLedgerPdf({ ...data, logo: await logoFor(req.effectiveUserId!) });
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `attachment; filename="${data.year}-annual-ledger.pdf"`);
     res.send(Buffer.from(pdfBytes));

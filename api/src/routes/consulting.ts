@@ -681,6 +681,7 @@ router.get(
 
     const pdfBytes = await buildConsultingPdf({
       consultantName: e.user.name,
+      logo: (await prisma.user.findUnique({ where: { id: e.userId }, select: { companyLogo: true } }))?.companyLogo,
       engagementName: e.name,
       clientName: e.clientName,
       scopeLabel: billId ? `Bill ${bills[0].number}` : "Complete time log",

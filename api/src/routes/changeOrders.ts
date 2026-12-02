@@ -185,6 +185,7 @@ router.get(
       jobNumber: project.jobNumber,
       contractorName: contractorDisplay(owner),
       licenses: licenseLine(owner),
+      logo: owner?.companyLogo,
       clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
       address: project.address,
       date: order.date,

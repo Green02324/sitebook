@@ -38,10 +38,12 @@ export type SafeUser = Pick<
   | "cslNumber"
   | "estimateTerms"
   | "contractTerms"
->;
+> & { hasLogo: boolean };
 
 export function toSafeUser(user: User): SafeUser {
   return {
+    // The image itself is fetched on its own, so it isn't sent with every sign-in.
+    hasLogo: Boolean(user.companyLogo),
     id: user.id,
     email: user.email,
     name: user.name,
