@@ -390,7 +390,27 @@ class PdfBuilder {
         this.page.drawText(line.text, { x, y: top - 29 - n * 13, size: line.head ? 10.5 : 9.5, font: line.head ? this.bold : this.font, color: line.head ? INK : MUTED }),
       );
     });
-    this.y -= height + 10;
+    this.y -= height + 22;
+  }
+
+  // A short written passage (the project summary) on the same light panel as
+  // the party blocks, with its label inside. A very long one falls back to
+  // plain text so it can run over a page.
+  panel(label: string, text: string) {
+    const panelW = PAGE_SIZE[0] - MARGIN * 2;
+    const lines = this.wrap(this.safe(text), panelW - 24, 10);
+    if (lines.length > 40) {
+      this.subheading(label);
+      this.paragraph(text);
+      return;
+    }
+    const height = 14 + 14 + lines.length * 14 + 6;
+    this.ensureSpace(MARGIN + height);
+    const top = this.y;
+    this.page.drawRectangle({ x: MARGIN, y: top - height, width: panelW, height, color: STRIPE, borderColor: HAIR, borderWidth: 0.6 });
+    this.page.drawText(this.safe(label.toUpperCase()), { x: MARGIN + 12, y: top - 15, size: 7.5, font: this.bold, color: ACCENT });
+    lines.forEach((line, n) => this.page.drawText(line, { x: MARGIN + 12, y: top - 31 - n * 14, size: 10, font: this.font, color: INK }));
+    this.y -= height + 22;
   }
 
   // A light band across the page, for the name of a phase and its price.
@@ -1161,8 +1181,7 @@ export async function buildClientDocumentPdf(data: ClientDocumentData): Promise<
     { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
   ]);
   if (data.summary) {
-    b.subheading("Project summary");
-    b.paragraph(data.summary);
+    b.panel("Project summary", data.summary);
   }
 
   b.subheading("Scope of work");
@@ -1334,8 +1353,7 @@ export async function buildInternalEstimatePdf(data: InternalEstimateData): Prom
     { label: "Project", lines: [data.projectName, data.jobNumber ? `Job ${data.jobNumber}` : null] },
   ]);
   if (data.summary) {
-    b.subheading("Project summary");
-    b.paragraph(data.summary);
+    b.panel("Project summary", data.summary);
   }
 
   b.subheading("Summary");
