@@ -32,6 +32,32 @@ function ringPath(cx: number, cy: number, inner: number, outer: number, a0: numb
   return `M${at(outer, a0)} A${outer} ${outer} 0 ${large} 1 ${at(outer, a1)} L${at(inner, a1)} A${inner} ${inner} 0 ${large} 0 ${at(inner, a0)}Z`;
 }
 
+// "6 End of Build" over two short lines, so it fits beside the ring.
+function wrapWords(text: string, max: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    const next = line ? `${line} ${word}` : word;
+    if (next.length > max && line) {
+      lines.push(line);
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines.slice(0, 3);
+}
+
+interface Callout {
+  label: string;
+  figure: string;
+  lines: string[];
+  side: 1 | -1;
+  ax: number;
+  ay: number;
+  top: number;
+  height: number;
+}
+
 function Donut({ charts }: { charts: JobCharts }) {
   const hasCosts = charts.split.some((s) => s.kind !== "profit" && s.actualCents > 0);
   const [view, setView] = useState<"estimate" | "actual">(hasCosts ? "actual" : "estimate");
@@ -42,15 +68,52 @@ function Donut({ charts }: { charts: JobCharts }) {
   const profit = view === "estimate" ? profitRow.estimateCents : profitRow.actualCents;
   const color = (s: JobCharts["split"][number]) => (s.kind === "profit" ? "var(--viz-profit)" : s.kind === "other" ? "var(--viz-other)" : PHASE_COLORS[s.slot ?? 0]);
 
+  const W = 360;
+  const R = 104;
+  const H = R * 2 + 44;
+  const cx = W / 2;
+  const cy = H / 2;
+  const LINE = 10.5;
+
   let angle = 0;
   const gap = slices.length > 1 ? 0.014 : 0;
   const arcs = slices.map((s) => {
     const span = (cents(s) / total) * Math.PI * 2;
     const a0 = angle + gap / 2;
+    const mid = angle + span / 2;
     const a1 = angle + span - gap / 2;
     angle += span;
-    return { s, d: ringPath(100, 100, 60, 92, a0, Math.max(a0 + 0.001, a1)) };
+    return { s, mid, d: ringPath(cx, cy, 68, R, a0, Math.max(a0 + 0.001, a1)) };
   });
+
+  // A name and figure for every slice, on the side it faces, kept clear of each other.
+  const callouts: Callout[] = arcs.map(({ s, mid }) => {
+    const name = s.kind === "phase" ? s.label.replace(/^Phase (\d+): /, "$1 ") : s.label;
+    const lines = wrapWords(name, 11);
+    return {
+      label: s.label,
+      figure: `${compact(cents(s))} ${percent(cents(s), total)}`,
+      lines,
+      side: Math.sin(mid) >= 0 ? 1 : -1,
+      ax: cx + (R + 1) * Math.sin(mid),
+      ay: cy - (R + 1) * Math.cos(mid),
+      top: 0,
+      height: (lines.length + 1) * LINE,
+    };
+  });
+  for (const side of [1, -1] as const) {
+    const group = callouts.filter((c) => c.side === side).sort((a, b) => a.ay - b.ay);
+    let floor = 4;
+    for (const c of group) {
+      c.top = Math.max(c.ay - c.height / 2, floor);
+      floor = c.top + c.height + 6;
+    }
+    let ceiling = H - 4;
+    for (let i = group.length - 1; i >= 0; i--) {
+      group[i].top = Math.min(group[i].top, ceiling - group[i].height);
+      ceiling = group[i].top - 6;
+    }
+  }
 
   return (
     <div className={card}>
@@ -74,33 +137,43 @@ function Donut({ charts }: { charts: JobCharts }) {
         <div className="py-6 text-sm text-slate-500">Nothing to show yet.</div>
       ) : (
         <>
-          <svg viewBox="0 0 200 200" className="mx-auto mt-2 block w-full max-w-[220px]" role="img" aria-label={`Where the price goes, by ${view}`}>
+          <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto mt-2 block w-full max-w-[520px]" role="img" aria-label={`Where the price goes, by ${view}`}>
             {arcs.map(({ s, d }) => (
               <path key={s.label} d={d} fill={color(s)} fillRule="evenodd">
                 <title>{`${s.label}: ${formatCents(cents(s))} (${percent(cents(s), total)})`}</title>
               </path>
             ))}
-            <text x="100" y="92" textAnchor="middle" className="fill-slate-500" fontSize="9.5">
+            {callouts.map((c) => {
+              const ey = c.top + c.height / 2;
+              const tx = cx + c.side * (R + 18);
+              return (
+                <g key={c.label}>
+                  <polyline
+                    points={`${c.ax.toFixed(1)},${c.ay.toFixed(1)} ${(cx + c.side * (R + 10)).toFixed(1)},${ey.toFixed(1)} ${(cx + c.side * (R + 15)).toFixed(1)},${ey.toFixed(1)}`}
+                    fill="none"
+                    className="stroke-slate-400"
+                    strokeWidth="0.8"
+                  />
+                  <text x={tx} y={c.top + 8} textAnchor={c.side === 1 ? "start" : "end"} fontSize="9" fontWeight="600" className="fill-slate-700">
+                    {c.lines.map((line, i) => (
+                      <tspan key={line} x={tx} dy={i === 0 ? 0 : LINE}>
+                        {line}
+                      </tspan>
+                    ))}
+                    <tspan x={tx} dy={LINE} fontWeight="500" className="fill-slate-500">
+                      {c.figure}
+                    </tspan>
+                  </text>
+                </g>
+              );
+            })}
+            <text x={cx} y={cy - 6} textAnchor="middle" className="fill-slate-500" fontSize="10.5">
               {profit < 0 ? "Loss" : view === "estimate" ? "Planned profit" : charts.done ? "Profit" : "Profit if no more costs"}
             </text>
-            <text x="100" y="114" textAnchor="middle" fontSize="20" fontWeight="700" className={profit < 0 ? "fill-rose-700" : "fill-slate-900"}>
+            <text x={cx} y={cy + 20} textAnchor="middle" fontSize="24" fontWeight="700" className={profit < 0 ? "fill-rose-700" : "fill-slate-900"}>
               {dollars(profit)}
             </text>
           </svg>
-
-          <div className="mt-2 flex flex-col">
-            {slices.map((s) => (
-              <div key={s.label} className="flex items-center justify-between gap-3 border-t border-slate-100 py-1.5 text-sm">
-                <span className="flex min-w-0 items-center gap-2 text-slate-700">
-                  <Swatch color={color(s)} />
-                  <span className="min-w-0 truncate">{s.label}</span>
-                </span>
-                <span className="shrink-0 text-slate-900">
-                  {formatCents(cents(s))} <span className="text-xs text-slate-500">{percent(cents(s), total)}</span>
-                </span>
-              </div>
-            ))}
-          </div>
           {view === "estimate" && <div className="mt-1 text-xs text-slate-500">Profit includes the contingency until it's needed.</div>}
         </>
       )}
@@ -110,17 +183,42 @@ function Donut({ charts }: { charts: JobCharts }) {
 
 // ---- Estimate against actual ---------------------------------------------
 
+// "$4.8K", "$39.7K", "$103K", "$1.2M": short enough to stand over a column.
+function compact(cents: number): string {
+  const a = Math.abs(cents) / 100;
+  const sign = cents < 0 ? "-" : "";
+  if (a >= 1_000_000) return `${sign}$${(a / 1_000_000).toFixed(1)}M`;
+  if (a >= 100_000) return `${sign}$${Math.round(a / 1000)}K`;
+  if (a >= 1000) return `${sign}$${(a / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+  return `${sign}$${Math.round(a)}`;
+}
+
 function Compare({ charts }: { charts: JobCharts }) {
   const rows = charts.compare;
   const W = 340;
-  const LABEL = 62; // room at the right for the value at the tip
+  const H = 236;
+  const left = 34;
+  const right = W - 6;
+  const top = 44; // room above the tallest column for its rotated value
+  const bottom = H - 22;
+
   const max = Math.max(1, ...rows.flatMap((r) => [Math.abs(r.estimateCents), Math.abs(r.actualCents)]));
-  const scale = (W - LABEL) / max;
-  const ROW = 50;
-  const truncate = (text: string) => (text.length > 40 ? `${text.slice(0, 39)}…` : text);
+  const ticks = niceTicks(max);
+  const yMax = ticks[ticks.length - 1] || max;
+  const height = (cents: number) => (Math.abs(cents) / yMax) * (bottom - top);
+
+  const slot = (right - left) / rows.length;
+  const bar = Math.min(20, slot * 0.38);
+
+  // Phases read as 1, 2, 3 under their columns, with the names listed below.
+  const tag = (r: (typeof rows)[number]) => (r.kind === "profit" ? "Profit" : /^Phase (\d+):/.exec(r.label)?.[1] ?? "Other");
+  const names = rows.flatMap((r) => {
+    const m = /^Phase (\d+): (.*)$/.exec(r.label);
+    return m ? [{ n: m[1], name: m[2] }] : [];
+  });
 
   const actualColor = (r: (typeof rows)[number]) => {
-    if (r.kind === "profit") return r.actualCents < 0 ? "var(--viz-bad)" : "var(--viz-good)";
+    if (r.kind === "profit") return r.actualCents < 0 ? "var(--viz-bad)" : "var(--viz-profit)";
     return r.actualCents > r.estimateCents ? "var(--viz-bad)" : "var(--viz-1)";
   };
 
@@ -138,39 +236,70 @@ function Compare({ charts }: { charts: JobCharts }) {
           <Swatch color="var(--viz-bad)" /> Over the estimate
         </span>
       </div>
-      <svg viewBox={`0 0 ${W} ${rows.length * ROW}`} className="mt-2 block w-full" role="img" aria-label="Each phase's estimate against what was spent, then profit">
-        {rows.map((r, i) => {
-          const y = i * ROW;
-          const est = Math.abs(r.estimateCents) * scale;
-          const act = Math.abs(r.actualCents) * scale;
+      <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 block w-full" role="img" aria-label="Each phase's estimate beside what was spent, then profit">
+        {ticks.map((t) => {
+          const y = bottom - height(t);
           return (
-            <g key={r.label}>
-              <text x="0" y={y + 12} fontSize="11" className={r.kind === "profit" ? "fill-slate-900" : "fill-slate-700"} fontWeight={r.kind === "profit" ? 700 : 500}>
-                {r.kind === "profit" ? (charts.done ? "Profit" : "Profit if no more costs") : truncate(r.label)}
-              </text>
-              {est > 0 && (
-                <rect x="0" y={y + 18} width={Math.max(2, est)} height="10" rx="3" fill="var(--viz-estimate)">
-                  <title>{`${r.label}, estimate: ${formatCents(r.estimateCents)}`}</title>
-                </rect>
-              )}
-              <text x={(est > 0 ? Math.max(2, est) : 0) + 5} y={y + 27} fontSize="10" className="fill-slate-500">
-                {dollars(r.estimateCents)}
-              </text>
-              {act > 0 && (
-                <rect x="0" y={y + 31} width={Math.max(2, act)} height="10" rx="3" fill={actualColor(r)}>
-                  <title>{`${r.label}, ${r.kind === "profit" ? "if no more costs" : "actual"}: ${formatCents(r.actualCents)}`}</title>
-                </rect>
-              )}
-              <text x={(act > 0 ? Math.max(2, act) : 0) + 5} y={y + 40} fontSize="10" className="fill-slate-700" fontWeight="600">
-                {dollars(r.actualCents)}
+            <g key={t}>
+              <line x1={left} x2={right} y1={y} y2={y} className="stroke-slate-200" strokeWidth="1" />
+              <text x={left - 5} y={y + 3} textAnchor="end" fontSize="9" className="fill-slate-500">
+                {compact(t)}
               </text>
             </g>
           );
         })}
+        {rows.map((r, i) => {
+          const cx = left + slot * (i + 0.5);
+          const columns = [
+            { value: r.estimateCents, x: cx - bar - 1, color: "var(--viz-estimate)", note: "estimate", strong: false },
+            { value: r.actualCents, x: cx + 1, color: actualColor(r), note: r.kind === "profit" && !charts.done ? "if no more costs" : "actual", strong: true },
+          ];
+          return (
+            <g key={r.label}>
+              {columns.map((c) => {
+                const h = height(c.value);
+                const labelX = c.x + bar / 2;
+                return (
+                  <g key={c.note}>
+                    {h > 0 && (
+                      <path d={`M${c.x} ${bottom} V${bottom - h + 3} Q${c.x} ${bottom - h} ${c.x + 3} ${bottom - h} H${c.x + bar - 3} Q${c.x + bar} ${bottom - h} ${c.x + bar} ${bottom - h + 3} V${bottom}Z`} fill={c.color}>
+                        <title>{`${r.label}, ${c.note}: ${formatCents(c.value)}`}</title>
+                      </path>
+                    )}
+                    {c.value !== 0 && (
+                      <text
+                        x={labelX}
+                        y={bottom - h - 4}
+                        transform={`rotate(-90 ${labelX} ${bottom - h - 4})`}
+                        dominantBaseline="central"
+                        fontSize="8.5"
+                        fontWeight={c.strong ? 700 : 500}
+                        className={c.strong ? "fill-slate-900" : "fill-slate-500"}
+                      >
+                        {compact(c.value)}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+              <text x={cx} y={H - 7} textAnchor="middle" fontSize="10" className={r.kind === "profit" ? "fill-slate-900" : "fill-slate-700"} fontWeight={r.kind === "profit" ? 700 : 500}>
+                {tag(r)}
+              </text>
+            </g>
+          );
+        })}
+        <line x1={left} x2={right} y1={bottom} y2={bottom} className="stroke-slate-300" strokeWidth="1" />
       </svg>
-      <div className="text-xs text-slate-500">
-        {charts.done ? "" : "Money not spent yet isn't counted as saved, so the profit bar will shrink as costs come in."}
-      </div>
+      {names.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-slate-600">
+          {names.map((p) => (
+            <span key={p.n}>
+              <span className="font-semibold text-slate-900">{p.n}</span> {p.name}
+            </span>
+          ))}
+        </div>
+      )}
+      {!charts.done && <div className="mt-2 text-xs text-slate-500">Money not spent yet isn't counted as saved, so the profit column will shrink as costs come in.</div>}
     </div>
   );
 }
@@ -257,7 +386,7 @@ function History({ charts }: { charts: JobCharts }) {
         ))}
         {/* What the job is worth: the line the money in climbs toward. */}
         <line x1={left} x2={right} y1={y(h.priceCents)} y2={y(h.priceCents)} className="stroke-slate-400" strokeWidth="1" strokeDasharray="0" />
-        <text x={left + 3} y={y(h.priceCents) - 4} fontSize="9.5" className="fill-slate-500">
+        <text x={left + 3} y={y(h.priceCents) + 11} fontSize="9.5" className="fill-slate-500">
           Client price {dollars(h.priceCents)}
         </text>
         {xTicks.map((d, i) => (
