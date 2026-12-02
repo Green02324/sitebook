@@ -62,6 +62,8 @@ export function PhasedActuals() {
   const [cost, setCost] = useState<{ entry?: JobCost; preset?: Preset } | null>(null);
   const [payment, setPayment] = useState<{ entry?: JobPayment; preset?: Preset } | null>(null);
   const [addingUnder, setAddingUnder] = useState<{ phaseId: string; categoryId: string; parent?: JobLine } | null>(null);
+  // The quick bill sheet, opened from the + Bill button on a line.
+  const [quick, setQuick] = useState<{ phaseId: string; categoryId: string; line: JobLine; title: string; phaseName: string } | null>(null);
   // Which phases and categories are folded open.
   const [open, setOpen] = useState<Record<string, boolean>>({});
   // The open card lives in the address, so the phone's back gesture closes it
@@ -114,7 +116,7 @@ export function PhasedActuals() {
   // Same step as the back gesture when the card was opened from this page.
   const closeCard = () => (location.state?.fromList ? navigate(-1) : setParams({}, { replace: true }));
   // The card steps aside while one of these is up, and comes back after.
-  const busy = Boolean(cost || payment || addingUnder);
+  const busy = Boolean(cost || payment || addingUnder || quick);
 
   return (
     <div className="flex flex-col gap-3">
@@ -141,6 +143,7 @@ export function PhasedActuals() {
           open={open}
           setOpen={setOpen}
           onInfo={openCard}
+          onBill={setQuick}
           onCost={(preset) => setCost({ preset })}
           onEdit={(entry) => setCost({ entry })}
           onDelete={(id) => remove(`/costs/${id}`, "Delete this cost?")}
@@ -176,6 +179,16 @@ export function PhasedActuals() {
                 : api.put(`${planBase}/phases/${phase.id}/trades/${trade.categoryId}`, { notes }),
             )
           }
+        />
+      )}
+
+      {quick && (
+        <QuickBill
+          title={quick.title}
+          phaseName={quick.phaseName}
+          line={quick.line}
+          onClose={() => setQuick(null)}
+          onSave={async (body) => setJob(await api.post<Job>(`${base}/costs`, { phaseId: quick.phaseId, categoryId: quick.categoryId, ...body }))}
         />
       )}
 
@@ -232,10 +245,16 @@ function Billed({ spent, estimate }: { spent: number; estimate: number }) {
   );
 }
 
-// The round "i", the same one the estimate uses.
-function InfoIcon() {
+// The quick way to enter an invoice against a line.
+function BillButton({ title, onClick }: { title: string; onClick: () => void }) {
   return (
-    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-indigo-400 text-xs font-bold italic text-indigo-600">i</span>
+    <button
+      onClick={onClick}
+      aria-label={`Add a bill for ${title}`}
+      className="shrink-0 rounded-full border border-indigo-300 px-2 py-0.5 text-xs font-semibold text-indigo-700"
+    >
+      + Bill
+    </button>
   );
 }
 
@@ -245,6 +264,7 @@ function CostsTab({
   open,
   setOpen,
   onInfo,
+  onBill,
   onCost,
   onEdit,
   onDelete,
@@ -254,6 +274,7 @@ function CostsTab({
   open: Record<string, boolean>;
   setOpen: (change: (o: Record<string, boolean>) => Record<string, boolean>) => void;
   onInfo: (phaseId: string, categoryId: string, lineId?: string) => void;
+  onBill: (bill: { phaseId: string; categoryId: string; line: JobLine; title: string; phaseName: string }) => void;
   onCost: (preset: Preset) => void;
   onEdit: (entry: JobCost) => void;
   onDelete: (id: string) => void;
@@ -296,54 +317,73 @@ function CostsTab({
                   {trades.map((trade) => {
                     const number = phase.trades.indexOf(trade) + 1;
                     const numbers = lineNumbers(trade, number);
-                    const { listed, used: live } = linesOf(trade);
+                    const { own, listed, used: live } = linesOf(trade);
+                    // A category that is just its own priced line takes the bill itself.
+                    const billOwn = !readOnly && listed.length === 0 && own && !own.hasSubs && own.totalCents > 0 ? own : null;
                     const key = `${phase.id}:${trade.categoryId}`;
                     const unfolded = listed.length > 0 && (open[key] ?? true);
                     const lines = showEmpty[key] ? listed : live;
                     const hidden = listed.length - live.length;
                     return (
                       <div key={trade.categoryId} className="border-b border-slate-100">
-                        <div className="flex items-center">
-                          {/* With nothing under it, the row opens the card itself. */}
+                        <div className="flex items-center pr-4">
+                          {/* With nothing under it, the row opens the details itself. */}
                           <button
                             onClick={() => (listed.length ? toggle(key) : onInfo(phase.id, trade.categoryId))}
                             aria-expanded={listed.length ? unfolded : undefined}
-                            className="flex min-w-0 flex-1 items-center justify-between gap-3 py-3 pl-4 text-left"
+                            aria-label={listed.length ? undefined : `Details for ${trade.name}`}
+                            className="min-w-0 flex-1 py-3 pl-4 text-left"
                           >
-                            <span className="min-w-0 text-sm text-slate-800">
+                            <span className="text-sm text-slate-800">
                               <span className="inline-block w-4 text-slate-400">{listed.length ? (unfolded ? "▾" : "▸") : ""}</span>
                               <span className="mr-2 font-semibold text-slate-500">{number}</span>
                               {trade.name}
                             </span>
-                            <Billed spent={trade.costCents} estimate={trade.estimateCents} />
                           </button>
-                          <button onClick={() => onInfo(phase.id, trade.categoryId)} aria-label={`Details for ${trade.name}`} className="shrink-0 p-3">
-                            <InfoIcon />
+                          {billOwn && (
+                            <BillButton
+                              title={trade.name}
+                              onClick={() => onBill({ phaseId: phase.id, categoryId: trade.categoryId, line: billOwn, title: `${number} ${trade.name}`, phaseName: phaseLabel(index, phase.name) })}
+                            />
+                          )}
+                          <button
+                            tabIndex={-1}
+                            onClick={() => (listed.length ? toggle(key) : onInfo(phase.id, trade.categoryId))}
+                            className="min-w-[8.5rem] shrink-0 py-3 pl-2 text-right"
+                          >
+                            <Billed spent={trade.costCents} estimate={trade.estimateCents} />
                           </button>
                         </div>
                         {unfolded && (
                           <div className="bg-white">
                             {lines.map((line) => {
                               const level = Math.max(1, (numbers.get(line.id)?.split(".").length ?? 2) - 1);
+                              const billable = !readOnly && !line.hasSubs && line.totalCents > 0;
                               return (
-                                <button
-                                  key={line.id}
-                                  onClick={() => onInfo(phase.id, trade.categoryId, line.id)}
-                                  aria-label={`Details for ${line.title}`}
-                                  className={`flex w-full items-center border-t border-slate-100 text-left ${level >= 3 ? "pl-20" : level === 2 ? "pl-16" : "pl-12"}`}
-                                >
-                                  <span className="flex min-w-0 flex-1 items-center justify-between gap-3 py-2.5">
-                                    <span className="min-w-0 text-sm text-slate-700">
+                                <div key={line.id} className={`flex w-full items-center border-t border-slate-100 pr-4 ${level >= 3 ? "pl-16" : level === 2 ? "pl-12" : "pl-10"}`}>
+                                  <button
+                                    onClick={() => onInfo(phase.id, trade.categoryId, line.id)}
+                                    aria-label={`Details for ${line.title}`}
+                                    className="min-w-0 flex-1 py-2.5 text-left"
+                                  >
+                                    <span className="text-sm text-slate-700">
                                       <span className="mr-2 font-semibold text-slate-500">{numbers.get(line.id)}</span>
                                       {line.title}
                                       {line.quoted && <span className="ml-1 text-emerald-700" title="Quote In">✓</span>}
                                     </span>
+                                  </button>
+                                  {billable && (
+                                    <BillButton
+                                      title={line.title}
+                                      onClick={() =>
+                                        onBill({ phaseId: phase.id, categoryId: trade.categoryId, line, title: `${numbers.get(line.id)} ${line.title}`, phaseName: phaseLabel(index, phase.name) })
+                                      }
+                                    />
+                                  )}
+                                  <button tabIndex={-1} onClick={() => onInfo(phase.id, trade.categoryId, line.id)} className="min-w-[8.5rem] shrink-0 py-2.5 pl-2 text-right">
                                     <Billed spent={line.totalSpentCents} estimate={line.totalCents} />
-                                  </span>
-                                  <span className="shrink-0 p-3">
-                                    <InfoIcon />
-                                  </span>
-                                </button>
+                                  </button>
+                                </div>
                               );
                             })}
                             {hidden > 0 && (
@@ -584,6 +624,8 @@ interface BillTarget {
   label: string;
   kind?: string;
   vendorHint: string;
+  // What is still unbilled on the line, for the one-tap fill.
+  leftCents: number;
 }
 const OTHER_BILL = "__other__";
 const KINDS = [
@@ -593,12 +635,26 @@ const KINDS = [
 ] as const;
 
 // An actual bill, for lumber, a sub's labor or anything else.
-function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: string; onSave: (body: object) => Promise<void> }) {
+function BillForm({
+  targets,
+  start,
+  onSave,
+  bare,
+  autoFocus,
+}: {
+  targets: BillTarget[];
+  start: string;
+  onSave: (body: object) => Promise<void>;
+  // Inside a sheet of its own, so no box or heading of its own.
+  bare?: boolean;
+  autoFocus?: boolean;
+}) {
   const [chosen, setChosen] = useState(start);
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(todayLocal());
   const [vendor, setVendor] = useState("");
   const [what, setWhat] = useState("");
+  const [note, setNote] = useState("");
   const [picked, setPicked] = useState("MATERIAL");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -611,7 +667,7 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
 
   return (
     <form
-      className="flex flex-col gap-2 rounded-md border border-slate-300 p-3"
+      className={bare ? "flex flex-col gap-2" : "flex flex-col gap-2 rounded-md border border-slate-300 p-3"}
       onSubmit={async (e) => {
         e.preventDefault();
         const amountCents = parseMoney(amount);
@@ -619,7 +675,6 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
         if (!amountCents) return setError("Enter the bill amount.");
         setError(null);
         setSaving(true);
-        const other = target.value === OTHER_BILL;
         try {
           await onSave({
             amountCents,
@@ -627,16 +682,18 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
             // The same supplier usually sends the next bill too.
             vendor: vendor.trim() || target.vendorHint,
             kind: set ?? picked,
-            ...(other ? { item: what.trim() } : { lineId: target.value, note: what.trim() }),
+            item: what.trim(),
+            note: note.trim(),
+            ...(target.value === OTHER_BILL ? {} : { lineId: target.value }),
           });
-          // Saved: the card closes, so the button stays off until it's gone.
+          // Saved: the sheet closes, so the button stays off until it's gone.
         } catch (err) {
           setError((err as Error).message);
           setSaving(false);
         }
       }}
     >
-      <div className={label}>Add a bill</div>
+      {!bare && <div className={label}>Add a bill</div>}
       {targets.length > 1 && (
         <label className={title}>
           What it's for
@@ -653,13 +710,18 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
       <div className="grid grid-cols-2 gap-2">
         <label className={title}>
           Amount
-          <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={input} placeholder="0" />
+          <input autoFocus={autoFocus} inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} className={input} placeholder="0" />
         </label>
         <label className={title}>
           Date
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={input} required />
         </label>
       </div>
+      {target && target.leftCents > 0 && amount.trim() === "" && (
+        <button type="button" onClick={() => setAmount(centsToInputValue(target.leftCents))} className="self-start text-xs font-medium text-indigo-600">
+          Fill in the {short(target.leftCents)} still unbilled
+        </button>
+      )}
       <label className={title}>
         Paid to
         <input value={vendor} onChange={(e) => setVendor(e.target.value)} className={input} placeholder={target?.vendorHint || "Supplier or sub"} />
@@ -667,6 +729,10 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
       <label className={title}>
         What it was (optional)
         <input value={what} onChange={(e) => setWhat(e.target.value)} className={input} placeholder="e.g. 2x10s, or 3 days labor" />
+      </label>
+      <label className={title}>
+        Note (optional)
+        <input value={note} onChange={(e) => setNote(e.target.value)} className={input} placeholder="Invoice number, etc." />
       </label>
       {!set && (
         <div className="flex rounded-md bg-slate-100 p-0.5" role="group" aria-label="Type of cost">
@@ -688,6 +754,52 @@ function BillForm({ targets, start, onSave }: { targets: BillTarget[]; start: st
         {saving ? "Saving…" : set ? `Add ${set.toLowerCase()} bill` : "Add bill"}
       </button>
     </form>
+  );
+}
+
+// The short sheet behind a line's + Bill button: just the invoice.
+function QuickBill({
+  title,
+  phaseName,
+  line,
+  onSave,
+  onClose,
+}: {
+  title: string;
+  phaseName: string;
+  line: JobLine;
+  onSave: (body: object) => Promise<void>;
+  onClose: () => void;
+}) {
+  const left = line.totalCents - line.totalSpentCents;
+  const target: BillTarget = {
+    value: line.id,
+    label: title,
+    kind: line.kind,
+    vendorHint: line.bills[line.bills.length - 1]?.vendor ?? "",
+    leftCents: left,
+  };
+  return (
+    <Modal title="Add bill" onClose={onClose}>
+      <div className="flex flex-col gap-3">
+        <div>
+          <div className="text-sm font-semibold text-slate-900">{title}</div>
+          <div className="text-xs text-slate-500">
+            {phaseName} · Estimate {short(line.totalCents)} · Billed {short(line.totalSpentCents)} · {left < 0 ? "Over" : "Left"} {short(Math.abs(left))}
+          </div>
+        </div>
+        <BillForm
+          bare
+          autoFocus
+          targets={[target]}
+          start={line.id}
+          onSave={async (body) => {
+            await onSave(body);
+            onClose();
+          }}
+        />
+      </div>
+    </Modal>
   );
 }
 
@@ -763,9 +875,10 @@ function ItemCard({
     label: `${numbers.get(l.id) ?? number} ${l.title}`,
     kind: l.kind,
     vendorHint: l.bills[l.bills.length - 1]?.vendor ?? "",
+    leftCents: l.totalCents - l.totalSpentCents,
   });
   const leaves = trade.lines.filter((l) => !l.hasSubs && (!line || l.id === line.id || underAny(trade.lines, l, [line.id])));
-  const targets = [...leaves.map(asTarget), ...(line ? [] : [{ value: OTHER_BILL, label: "Something not on the estimate", vendorHint: "" }])];
+  const targets = [...leaves.map(asTarget), ...(line ? [] : [{ value: OTHER_BILL, label: "Something not on the estimate", vendorHint: "", leftCents: 0 }])];
   const start = targets.length === 1 ? targets[0].value : !line && own && !own.hasSubs ? own.id : "";
 
   const changeOrders = trade.lines.some((l) => l.fixedPriceCents !== null);
@@ -948,7 +1061,7 @@ function CostModal({
               categoryId: typing ? null : categoryId || null,
               newCategory: typing ? newCategory.trim() : null,
               lineId: lineId || null,
-              item: lineId ? null : item,
+              item,
               kind,
               vendor,
               note,
@@ -1027,12 +1140,10 @@ function CostModal({
             </select>
           </label>
         )}
-        {!lineId && (
-          <label className={label}>
-            Material or item (optional)
-            <input value={item} onChange={(e) => setItem(e.target.value)} className={field} placeholder="e.g. Joist hangers" />
-          </label>
-        )}
+        <label className={label}>
+          What it was (optional)
+          <input value={item} onChange={(e) => setItem(e.target.value)} className={field} placeholder="e.g. 2x10s, or 3 days labor" />
+        </label>
         <label className={label}>
           Paid to
           <input value={vendor} onChange={(e) => setVendor(e.target.value)} className={field} placeholder="Sub or supplier" />

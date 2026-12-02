@@ -98,8 +98,8 @@ for (const kind of ["costs", "payments"] as const) {
         costKind: !line ? chosen : line.costKind === "LABOR" || line.costKind === "MATERIAL" ? line.costKind : (chosen ?? line.costKind),
         vendor: text(body.vendor, 120),
         notes: text(body.note),
-        // What was bought, when it isn't a line on the estimate.
-        description: line ? null : text(body.item, 160),
+        // What was bought, e.g. "2x10s" or "3 days labor".
+        description: text(body.item, 160),
         targetItemId: line?.id ?? null,
       };
     }
