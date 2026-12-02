@@ -21,11 +21,14 @@ export function ReportsTab() {
   return project.isPhased ? <PhasedReport key={project.id} /> : <Navigate to="../comparison" replace />;
 }
 
-function Row({ name, value, strong }: { name: string; value: string; strong?: boolean }) {
+// A loss reads red wherever it shows up, and an empty $0.00 steps back, so a
+// long list of figures can be scanned without hunting for the bad ones.
+function Row({ name, value, strong, tone }: { name: string; value: string; strong?: boolean; tone?: "good" | "bad" }) {
+  const valueColor = tone === "bad" || value.startsWith("-") ? "text-rose-700" : tone === "good" ? "text-emerald-700" : value === "$0.00" ? "text-slate-400" : "";
   return (
     <div className={`flex justify-between gap-3 ${strong ? "font-semibold text-slate-900" : "text-slate-600"}`}>
       <span>{name}</span>
-      <span>{value}</span>
+      <span className={valueColor}>{value}</span>
     </div>
   );
 }
@@ -94,9 +97,9 @@ function PhasedReport() {
         <Row name="Funds received" value={formatCents(t.receivedCents)} />
         <Row name="Client still owes" value={formatCents(t.owedCents)} />
         <Row name="Actual costs" value={formatCents(t.costCents)} />
-        <Row name={left < 0 ? "Over estimate" : done ? "Under estimate" : "Estimate left to spend"} value={formatCents(Math.abs(left))} />
+        <Row name={left < 0 ? "Over estimate" : done ? "Under estimate" : "Estimate left to spend"} value={formatCents(Math.abs(left))} tone={left < 0 ? "bad" : done && left > 0 ? "good" : undefined} />
         <div className="my-1 border-t border-slate-200" />
-        <Row name={t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available"} value={formatCents(Math.abs(t.cashCents))} strong />
+        <Row name={t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available"} value={formatCents(Math.abs(t.cashCents))} strong tone={t.cashCents < 0 ? "bad" : undefined} />
         <Row name="Profit if no more costs" value={signed(t.projectedCents)} strong />
       </div>
 
@@ -153,7 +156,7 @@ function PhasedReport() {
                   <div className="flex flex-wrap justify-between gap-x-3 text-xs text-slate-500">
                     <span>Estimate {formatCents(x.estimateCents)}</span>
                     <span>Actual {formatCents(x.costCents)}</span>
-                    <span className={diff > 0 ? "text-rose-700" : "text-emerald-700"}>
+                    <span className={`font-semibold ${diff > 0 ? "text-rose-700" : done && diff < 0 ? "text-emerald-700" : "text-slate-500"}`}>
                       {diff > 0 ? `Over ${formatCents(diff)}` : done ? `Under ${formatCents(-diff)}` : `${formatCents(-diff)} left`}
                     </span>
                   </div>
@@ -165,7 +168,7 @@ function PhasedReport() {
                           {numbers.get(l.id)} {l.title}
                           {l.quoted && <span className="ml-1 text-emerald-700">✓ Quote In</span>}
                         </span>
-                        <span className="shrink-0">
+                        <span className={`shrink-0 ${l.totalSpentCents > l.totalCents ? "font-semibold text-rose-700" : ""}`}>
                           {formatCents(l.totalSpentCents)} of {formatCents(l.totalCents)}
                         </span>
                       </div>

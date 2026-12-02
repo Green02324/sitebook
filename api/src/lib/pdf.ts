@@ -163,7 +163,9 @@ export interface AnnualLedgerData {
 }
 
 function formatCents(cents: number): string {
-  return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  // The minus goes in front of the dollar sign: -$1,000.00, not $-1,000.00.
+  const text = `$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return cents < 0 ? `-${text}` : text;
 }
 
 function formatPct(pct: number | null): string {
@@ -183,6 +185,13 @@ const HAIR = rgb(0.9, 0.92, 0.94);
 const BAND = rgb(0.91, 0.93, 0.96);
 const STRIPE = rgb(0.965, 0.972, 0.98);
 const WHITE = rgb(1, 1, 1);
+// Money figures: a loss is always red, and an empty $0.00 steps back so the
+// figures that matter stand out in a long column.
+const NEGATIVE = rgb(0.75, 0.07, 0.17);
+const POSITIVE = rgb(0.02, 0.47, 0.27);
+const ZERO = rgb(0.64, 0.67, 0.71);
+const isNegativeMoney = (text: string) => /^-\$/.test(text);
+const isZeroMoney = (text: string) => text === "$0.00";
 
 // Where a document's logo and footer text come from.
 export interface PdfBrand {
@@ -460,14 +469,15 @@ class PdfBuilder {
     const aw = f.widthOfTextAtSize(amount, 11);
     const lines = this.wrap(label, PAGE_SIZE[0] - MARGIN * 2 - aw - 16, 11, f);
     lines.forEach((line, i) => this.page.drawText(line, { x: MARGIN, y: this.y - i * 13, size: 11, font: f, color: INK }));
-    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - aw, y: this.y, size: 11, font: f, color: INK });
+    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - aw, y: this.y, size: 11, font: f, color: isNegativeMoney(amount) ? NEGATIVE : INK });
     this.y -= 13 * (lines.length - 1) + 6;
     this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: PAGE_SIZE[0] - MARGIN, y: this.y }, thickness: 0.4, color: HAIR });
     this.y -= 13;
   }
 
-  // `totalRow` makes the last row a bold, shaded total line.
-  table(columns: Column[], rows: string[][], opts: { totalRow?: boolean } = {}) {
+  // `totalRow` makes the last row a bold, shaded total line. `goodColumns`
+  // lists columns where a plain (positive) amount is good news, shown green.
+  table(columns: Column[], rows: string[][], opts: { totalRow?: boolean; goodColumns?: number[] } = {}) {
     this.ensureSpace(MARGIN + 50);
     const tableWidth = columns.reduce((s, c) => s + c.width, 0);
     // A shaded header row; repeated when the table runs onto another page.
@@ -502,7 +512,10 @@ class PdfBuilder {
       }
       let x = MARGIN;
       for (let i = 0; i < columns.length; i++) {
-        this.drawCell(rowCells[i] ?? "", x + (columns[i].align === "right" ? -4 : 4), columns[i].width, columns[i].align, isTotal);
+        const cell = rowCells[i] ?? "";
+        const good = opts.goodColumns?.includes(i) && cell.startsWith("$") && !isZeroMoney(cell);
+        const color = isNegativeMoney(cell) ? NEGATIVE : good ? POSITIVE : isZeroMoney(cell) && !isTotal ? ZERO : undefined;
+        this.drawCell(cell, x + (columns[i].align === "right" ? -4 : 4), columns[i].width, columns[i].align, isTotal, color);
         x += columns[i].width;
       }
       this.y -= 15;
@@ -510,7 +523,7 @@ class PdfBuilder {
     this.y -= 4;
   }
 
-  private drawCell(text: string, x: number, width: number, align: "left" | "right" = "left", bold = false) {
+  private drawCell(text: string, x: number, width: number, align: "left" | "right" = "left", bold = false, color?: ReturnType<typeof rgb>) {
     text = this.safe(text);
     const f = bold ? this.bold : this.font;
     const size = 9.5;
@@ -523,7 +536,7 @@ class PdfBuilder {
     }
     const textWidth = f.widthOfTextAtSize(text, size);
     const drawX = align === "right" ? x + width - textWidth : x;
-    this.page.drawText(text, { x: drawX, y: this.y, size, font: f, color: bold ? NAVY : INK });
+    this.page.drawText(text, { x: drawX, y: this.y, size, font: f, color: color ?? (bold ? NAVY : INK) });
   }
 
   // One time-log entry: date, hours, rate and amount on the first line, then
@@ -1775,7 +1788,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   b.row("Client still owes", formatCents(t.owedCents));
   if (t.creditCents > 0) b.row("Paid beyond the price", formatCents(t.creditCents));
   b.row("Actual costs", formatCents(t.costCents));
-  b.row("Cost over (under) estimate", formatCents(t.costCents - t.estimateCostCents));
+  b.row("Under (over) estimate", formatCents(t.estimateCostCents - t.costCents));
   b.row(t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available", formatCents(Math.abs(t.cashCents)), { bold: true });
   b.row("Profit if no more costs (price less costs)", formatCents(t.projectedCents), { bold: true });
 
@@ -1814,7 +1827,8 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
     { label: "Phase / category", width: 162 },
     { label: "Estimate", width: 70, align: "right" as const },
     { label: "Actual", width: 70, align: "right" as const },
-    { label: "Difference", width: 70, align: "right" as const },
+    // Estimate less actual: money kept is plain, money overspent is negative (red).
+    { label: "Under / Over", width: 70, align: "right" as const },
     { label: "Price", width: 70, align: "right" as const },
     { label: "Paid", width: 70, align: "right" as const },
   ];
@@ -1827,7 +1841,7 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
       label,
       formatCents(estimate),
       formatCents(actual),
-      formatCents(actual - estimate),
+      formatCents(estimate - actual),
       formatCents(price),
       formatCents(paid),
     ];
@@ -1842,13 +1856,14 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
             `${"   ".repeat(l.depth + 1)}${l.title}`,
             formatCents(l.totalCents),
             formatCents(l.totalSpentCents),
-            formatCents(l.totalSpentCents - l.totalCents),
+            formatCents(l.totalCents - l.totalSpentCents),
             "",
             "",
           ]),
       ]),
       line("Phase total", phase.estimateCents, phase.costCents, phase.priceCents, phase.paidCents),
-    ], { totalRow: true });
+    // Green only once the job is finished: before that, unspent money isn't savings yet.
+    ], { totalRow: true, goodColumns: done ? [3] : [] });
     b.row(`${phase.name}: profit if no more costs`, formatCents(phase.projectedCents));
   }
   if (t.unassignedCostCents > 0) b.row("Costs not assigned to a phase", formatCents(t.unassignedCostCents), { bold: true });
