@@ -1,3 +1,5 @@
+import type { JobCharts } from "./jobCharts";
+import { dayNumber, niceTicks } from "./jobCharts";
 import { PDFDocument, StandardFonts, rgb, type PDFPage, type PDFFont } from "pdf-lib";
 import { OVERHEAD_LABEL } from "./labels";
 
@@ -379,6 +381,14 @@ class PdfBuilder {
       this.page.drawText(line, { x: MARGIN + 12, y: this.y, size: 10, font: this.font, color: MUTED });
       this.y -= 14;
     }
+  }
+
+  // Reserves `height` of the page and hands a painter the room, in plain PDF
+  // coordinates (y counts up). `top` is the y of the block's top edge.
+  canvas(height: number, paint: (c: { page: PDFPage; font: PDFFont; bold: PDFFont; left: number; width: number; top: number; safe: (t: string) => string }) => void) {
+    this.ensureSpace(MARGIN + height);
+    paint({ page: this.page, font: this.font, bold: this.bold, left: MARGIN, width: PAGE_SIZE[0] - MARGIN * 2, top: this.y, safe: (t) => this.safe(t) });
+    this.y -= height;
   }
 
   // Starts a new page unless this much room is left, so a heading is not stranded.
@@ -1228,6 +1238,186 @@ export async function buildChangeOrderPdf(data: ChangeOrderData): Promise<Uint8A
   return b.save();
 }
 
+// ---- Charts in the job report ----------------------------------------------
+
+const hex = (value: string) => rgb(parseInt(value.slice(1, 3), 16) / 255, parseInt(value.slice(3, 5), 16) / 255, parseInt(value.slice(5, 7), 16) / 255);
+// The same validated order as on screen, in its light-mode steps.
+const CHART = {
+  phases: ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#6250d6"].map(hex),
+  other: hex("#898781"),
+  profit: hex("#008300"),
+  bad: hex("#d03b3b"),
+  estimate: hex("#b4b2a9"),
+  blue: hex("#2a78d6"),
+  orange: hex("#eb6834"),
+};
+const whole = (cents: number) => `${cents < 0 ? "-" : ""}$${Math.round(Math.abs(cents) / 100).toLocaleString("en-US")}`;
+const chartDay = (iso: string, withYear: boolean) =>
+  new Date(`${iso}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(withYear ? { year: "2-digit" } : {}), timeZone: "UTC" });
+
+// A ring segment as an SVG path around (0, 0); angles run clockwise from the top.
+function ringPath(inner: number, outer: number, a0: number, a1: number): string {
+  const at = (r: number, a: number) => `${(r * Math.sin(a)).toFixed(2)} ${(-r * Math.cos(a)).toFixed(2)}`;
+  if (a1 - a0 >= Math.PI * 2 - 0.001) {
+    const ring = (r: number, sweep: number) => `M0 ${-r} A${r} ${r} 0 1 ${sweep} 0 ${r} A${r} ${r} 0 1 ${sweep} 0 ${-r}Z`;
+    return `${ring(outer, 1)} ${ring(inner, 0)}`;
+  }
+  const large = a1 - a0 > Math.PI ? 1 : 0;
+  return `M${at(outer, a0)} A${outer} ${outer} 0 ${large} 1 ${at(outer, a1)} L${at(inner, a1)} A${inner} ${inner} 0 ${large} 0 ${at(inner, a0)}Z`;
+}
+
+function drawJobCharts(b: PdfBuilder, charts: JobCharts) {
+  const sliceColor = (s: JobCharts["split"][number]) => (s.kind === "profit" ? CHART.profit : s.kind === "other" ? CHART.other : CHART.phases[s.slot ?? 0]);
+  const profitRow = charts.compare[charts.compare.length - 1];
+
+  b.gap(8);
+  b.subheading("Charts");
+
+  // Where the price goes: the estimate and what has been spent, side by side.
+  const views = [
+    { name: "Estimate", cents: (s: JobCharts["split"][number]) => s.estimateCents, profit: profitRow.estimateCents, caption: "Planned profit" },
+    { name: charts.done ? "Actual" : "Actual so far", cents: (s: JobCharts["split"][number]) => s.actualCents, profit: profitRow.actualCents, caption: charts.done ? "Profit" : "Profit if no more costs" },
+  ];
+  b.canvas(158, ({ page, font, bold, left, width, top, safe }) => {
+    views.forEach((v, i) => {
+      const cx = left + width * (i === 0 ? 0.25 : 0.75);
+      const cy = top - 88;
+      const title = safe(v.name);
+      page.drawText(title, { x: cx - bold.widthOfTextAtSize(title, 10) / 2, y: top - 10, size: 10, font: bold, color: INK });
+      const slices = charts.split.filter((s) => v.cents(s) > 0);
+      const total = slices.reduce((sum, s) => sum + v.cents(s), 0);
+      let angle = 0;
+      const gap = slices.length > 1 ? 0.014 : 0;
+      for (const s of slices) {
+        const span = (v.cents(s) / total) * Math.PI * 2;
+        const a0 = angle + gap / 2;
+        page.drawSvgPath(ringPath(38, 62, a0, Math.max(a0 + 0.001, angle + span - gap / 2)), { x: cx, y: cy, color: sliceColor(s), borderWidth: 0 });
+        angle += span;
+      }
+      const caption = safe(v.profit < 0 ? "Loss" : v.caption);
+      page.drawText(caption, { x: cx - font.widthOfTextAtSize(caption, 6.5) / 2, y: cy + 4, size: 6.5, font, color: MUTED });
+      const amount = whole(v.profit);
+      page.drawText(amount, { x: cx - bold.widthOfTextAtSize(amount, 11) / 2, y: cy - 8, size: 11, font: bold, color: v.profit < 0 ? CHART.bad : INK });
+    });
+  });
+
+  // One legend for both donuts: every colour keeps its meaning in each.
+  const legend = charts.split.filter((s) => s.estimateCents > 0 || s.actualCents > 0);
+  b.canvas(legend.length * 14 + 20, ({ page, font, bold, left, width, top, safe }) => {
+    const right = left + width;
+    for (const [text, x] of [["ESTIMATE", right - 90], ["ACTUAL", right]] as const) {
+      page.drawText(text, { x: x - bold.widthOfTextAtSize(text, 7.5), y: top - 8, size: 7.5, font: bold, color: MUTED });
+    }
+    legend.forEach((s, i) => {
+      const y = top - 22 - i * 14;
+      page.drawRectangle({ x: left, y: y - 1, width: 8, height: 8, color: sliceColor(s) });
+      page.drawText(safe(s.label), { x: left + 14, y, size: 9, font, color: INK });
+      for (const [cents, x] of [[s.estimateCents, right - 90], [s.actualCents, right]] as const) {
+        const text = whole(cents);
+        page.drawText(text, { x: x - font.widthOfTextAtSize(text, 9), y, size: 9, font, color: INK });
+      }
+    });
+  });
+
+  // Each phase against its estimate, then profit.
+  b.gap(8);
+  b.keep(Math.min(520, charts.compare.length * 36 + 70));
+  b.subheading("Estimate against actual", 11);
+  b.canvas(18, ({ page, font, left, top }) => {
+    let x = left;
+    for (const [name, color] of [["Estimate", CHART.estimate], ["Actual", CHART.blue], ["Over the estimate", CHART.bad]] as const) {
+      page.drawRectangle({ x, y: top - 10, width: 8, height: 8, color });
+      page.drawText(name, { x: x + 12, y: top - 9, size: 8.5, font, color: MUTED });
+      x += 22 + font.widthOfTextAtSize(name, 8.5);
+    }
+  });
+  const rows = charts.compare;
+  const ROW = 36;
+  b.canvas(rows.length * ROW + 4, ({ page, font, bold, left, width, top, safe }) => {
+    const max = Math.max(1, ...rows.flatMap((r) => [Math.abs(r.estimateCents), Math.abs(r.actualCents)]));
+    const scale = (width - 70) / max;
+    rows.forEach((r, i) => {
+      const y = top - i * ROW;
+      const label = safe(r.kind === "profit" ? (charts.done ? "Profit" : "Profit if no more costs") : r.label);
+      page.drawText(label, { x: left, y: y - 9, size: 8.5, font: r.kind === "profit" ? bold : font, color: INK });
+      const actualColor = r.kind === "profit" ? (r.actualCents < 0 ? CHART.bad : CHART.profit) : r.actualCents > r.estimateCents ? CHART.bad : CHART.blue;
+      for (const [cents, offset, color, strong] of [[r.estimateCents, 20, CHART.estimate, false], [r.actualCents, 29, actualColor, true]] as const) {
+        const w = Math.abs(cents) * scale;
+        if (w > 0) page.drawRectangle({ x: left, y: y - offset, width: Math.max(1.5, w), height: 6, color });
+        page.drawText(whole(cents), { x: left + (w > 0 ? Math.max(1.5, w) : 0) + 4, y: y - offset, size: 7.5, font: strong ? bold : font, color: strong ? INK : MUTED });
+      }
+    });
+  });
+
+  // Running totals over the life of the job.
+  const h = charts.history;
+  if (!h) return;
+  const series = [
+    { name: "Money received", color: CHART.blue, points: h.received },
+    { name: "Costs", color: CHART.orange, points: h.costs },
+  ].map((s) => ({ ...s, last: s.points.at(-1)?.cents ?? 0 }));
+  b.gap(8);
+  b.keep(210);
+  b.subheading("Money in and out", 11);
+  b.canvas(166, ({ page, font, bold, left, width, top }) => {
+    // Legend with the figures, so no label has to ride the lines.
+    let lx = left;
+    for (const s of series) {
+      page.drawLine({ start: { x: lx, y: top - 6 }, end: { x: lx + 14, y: top - 6 }, thickness: 2, color: s.color });
+      const text = `${s.name}  `;
+      page.drawText(text, { x: lx + 19, y: top - 9, size: 8.5, font, color: MUTED });
+      const figure = whole(s.last);
+      page.drawText(figure, { x: lx + 19 + font.widthOfTextAtSize(text, 8.5), y: top - 9, size: 8.5, font: bold, color: INK });
+      lx += 36 + font.widthOfTextAtSize(text, 8.5) + bold.widthOfTextAtSize(figure, 8.5);
+    }
+
+    const px0 = left + 42;
+    const px1 = left + width - 6;
+    const py0 = top - 140;
+    const py1 = top - 22;
+    const topValue = Math.max(h.priceCents, ...h.costs.map((p) => p.cents), ...h.received.map((p) => p.cents), 1);
+    const ticks = niceTicks(topValue);
+    const yMax = ticks[ticks.length - 1] || topValue;
+    const x0 = dayNumber(h.start);
+    const x1 = Math.max(dayNumber(h.end), x0 + 1);
+    const xAt = (iso: string) => px0 + ((dayNumber(iso) - x0) / (x1 - x0)) * (px1 - px0);
+    const yAt = (cents: number) => py0 + (cents / yMax) * (py1 - py0);
+
+    for (const t of ticks) {
+      page.drawLine({ start: { x: px0, y: yAt(t) }, end: { x: px1, y: yAt(t) }, thickness: 0.5, color: RULE });
+      const label = t >= 10_000_00 ? `$${Math.round(t / 100_000)}K` : whole(t);
+      page.drawText(label, { x: px0 - 5 - font.widthOfTextAtSize(label, 7.5), y: yAt(t) - 2.5, size: 7.5, font, color: MUTED });
+    }
+    // What the job is worth, the line the money in climbs toward.
+    page.drawLine({ start: { x: px0, y: yAt(h.priceCents) }, end: { x: px1, y: yAt(h.priceCents) }, thickness: 0.8, color: MUTED });
+    page.drawText(`Client price ${whole(h.priceCents)}`, { x: px0 + 3, y: yAt(h.priceCents) + 3, size: 7.5, font, color: MUTED });
+
+    const withYear = x1 - x0 > 330;
+    const days = [h.start, ...(x1 - x0 > 20 ? [new Date(((x0 + x1) / 2) * 86_400_000).toISOString().slice(0, 10)] : []), h.end].filter((d, i, all) => all.indexOf(d) === i);
+    days.forEach((d, i) => {
+      const label = chartDay(d, withYear);
+      const w = font.widthOfTextAtSize(label, 7.5);
+      const x = i === 0 ? px0 : i === days.length - 1 ? px1 - w : xAt(d) - w / 2;
+      page.drawText(label, { x, y: py0 - 12, size: 7.5, font, color: MUTED });
+    });
+
+    for (const s of series) {
+      // A running total holds its value until the next entry.
+      let lastX = px0;
+      let lastY = yAt(0);
+      const seg = (x: number, y: number) => page.drawLine({ start: { x: lastX, y: lastY }, end: { x, y }, thickness: 1.8, color: s.color });
+      for (const p of s.points) {
+        seg(xAt(p.date), lastY);
+        lastX = xAt(p.date);
+        seg(lastX, yAt(p.cents));
+        lastY = yAt(p.cents);
+      }
+      seg(px1, lastY);
+      page.drawCircle({ x: px1, y: lastY, size: 3.4, color: s.color, borderColor: rgb(1, 1, 1), borderWidth: 1.2 });
+    }
+  });
+}
+
 export interface JobReportData {
   projectName: string;
   jobNumber: string | null;
@@ -1268,6 +1458,8 @@ export async function buildJobReportPdf(data: JobReportData): Promise<Uint8Array
   b.row("Cost over (under) estimate", formatCents(t.costCents - t.estimateCostCents));
   b.row(t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available", formatCents(Math.abs(t.cashCents)), { bold: true });
   b.row("Profit if no more costs (price less costs)", formatCents(t.projectedCents), { bold: true });
+
+  drawJobCharts(b, job.charts);
 
   b.gap(8);
   b.subheading("Projected against actual cost");

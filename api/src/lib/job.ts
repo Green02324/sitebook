@@ -6,6 +6,7 @@ import { prisma } from "./prisma";
 import { allocatePayments, shareOut, type Bucket } from "./allocate";
 import { loadPlan } from "../routes/plan";
 import { reviewJob } from "./review";
+import { jobCharts } from "./jobCharts";
 
 const iso = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : "");
 
@@ -255,5 +256,15 @@ export async function loadJob(projectId: string) {
         })),
     })),
   }));
-  return { ...result, review: reviewJob({ done: plan.status === "COMPLETED", totals: result.totals, phases: labelled }) };
+  const done = plan.status === "COMPLETED";
+  const charts = jobCharts({
+    done,
+    totals: result.totals,
+    phases: result.phases.map((p, i) => ({ name: `Phase ${i + 1}: ${p.name}`, estimateCents: p.estimateCents, costCents: p.costCents })),
+    costs: result.costs.map((c) => ({ date: c.date, amountCents: c.amountCents })),
+    payments: result.payments.map((p) => ({ date: p.date, amountCents: p.amountCents })),
+    // The job's own calendar is New England's.
+    today: new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" }),
+  });
+  return { ...result, charts, review: reviewJob({ done, totals: result.totals, phases: labelled }) };
 }

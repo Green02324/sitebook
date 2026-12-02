@@ -8,6 +8,7 @@ import { useView, withViewParams } from "../../context/ViewContext";
 import { formatCents } from "../../lib/money";
 import { formatDay } from "../../lib/consulting";
 import { phaseLabel } from "../../lib/phase";
+import { JobChartsView } from "../../components/JobCharts";
 import { lineNumbers, ownLine } from "../../lib/lines";
 import type { ProjectDetailContext } from "../ProjectDetail";
 import type { Job } from "../../types";
@@ -98,6 +99,9 @@ function PhasedReport() {
         <Row name={t.cashCents < 0 ? "Short (billed beyond funds received)" : "Funds still available"} value={formatCents(Math.abs(t.cashCents))} strong />
         <Row name="Profit if no more costs" value={signed(t.projectedCents)} strong />
       </div>
+
+      <h2 className="mt-2 text-lg font-semibold text-slate-900">Charts</h2>
+      <JobChartsView charts={job.charts} />
 
       <h2 className="mt-2 text-lg font-semibold text-slate-900">Projected vs actual</h2>
       <div className={card}>

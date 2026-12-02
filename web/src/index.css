@@ -113,6 +113,33 @@ body {
   --color-slate-900: #0f172a;
 }
 
+/* Chart colours: the validated categorical order (blue, orange, aqua, yellow,
+   magenta, violet), with green for profit and red for over the estimate. Each
+   mode has its own steps rather than an automatic flip. */
+:root {
+  --viz-1: #2a78d6;
+  --viz-2: #eb6834;
+  --viz-3: #1baf7a;
+  --viz-4: #eda100;
+  --viz-5: #e87ba4;
+  --viz-6: #6250d6;
+  --viz-profit: #008300;
+  --viz-good: #0ca30c;
+  --viz-bad: #d03b3b;
+  --viz-other: #898781;
+  --viz-estimate: #b4b2a9;
+}
+:root.dark {
+  --viz-1: #3987e5;
+  --viz-2: #d95926;
+  --viz-3: #199e70;
+  --viz-4: #c98500;
+  --viz-5: #d55181;
+  --viz-6: #9085e9;
+  --viz-profit: #0ca30c;
+  --viz-estimate: #5b5b57;
+}
+
 /* Chart parts that are painted with fixed colours. */
 .donut-leftover {
   stroke: #c7c7cc;

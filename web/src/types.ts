@@ -480,7 +480,36 @@ export interface ReviewPoint {
   text: string;
 }
 
+// The figures behind the report's charts.
+export interface ChartSlice {
+  label: string;
+  kind: "phase" | "other" | "profit";
+  // Which phase colour (0-5); null for "other" and profit.
+  slot: number | null;
+  estimateCents: number;
+  actualCents: number;
+}
+export interface ChartRow {
+  label: string;
+  kind: "phase" | "profit";
+  estimateCents: number;
+  actualCents: number;
+}
+export interface JobCharts {
+  split: ChartSlice[];
+  compare: ChartRow[];
+  history: {
+    costs: { date: string; cents: number }[];
+    received: { date: string; cents: number }[];
+    start: string;
+    end: string;
+    priceCents: number;
+  } | null;
+  done: boolean;
+}
+
 export interface Job {
+  charts: JobCharts;
   review: {
     done: boolean;
     plannedProfitCents: number;
