@@ -172,7 +172,7 @@ export function PhasedEstimate() {
   async function openInternalPdf() {
     const tab = window.open("", "_blank");
     try {
-      const url = URL.createObjectURL(await fetchBlob(withViewParams(`/projects/${project.id}/estimate/pdf`, view)));
+      const url = URL.createObjectURL(await fetchBlob(withViewParams(`/projects/${project.id}/plan/internal-pdf`, view)));
       if (tab) tab.location.href = url;
       else window.location.href = url;
     } catch (e) {
@@ -240,9 +240,10 @@ export function PhasedEstimate() {
         <div className="mt-2 text-xs text-slate-500">
           Cost {formatCents(totals.linesCents)} + profit {formatCents(totals.profitCents)} + contingency {formatCents(totals.contingencyCents)}
         </div>
-        <button onClick={openInternalPdf} className="mt-2 text-xs font-medium text-indigo-600">
-          Print internal copy with all prices
+        <button onClick={openInternalPdf} className="mt-3 w-full rounded-md border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700">
+          Print or save the whole estimate (internal PDF)
         </button>
+        <div className="mt-1 text-center text-xs text-slate-500">Shows costs, profit and notes. Not for the client.</div>
       </div>
 
       {error && <div className="rounded-md bg-rose-50 px-3 py-2 text-sm text-rose-700">{error}</div>}

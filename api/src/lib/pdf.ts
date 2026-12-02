@@ -351,6 +351,55 @@ class PdfBuilder {
     }
   }
 
+  // Starts a new page unless this much room is left, so a heading is not stranded.
+  keep(height: number) {
+    this.ensureSpace(MARGIN + height);
+  }
+
+  // The headings over a run of estimate lines.
+  itemHeads() {
+    this.ensureSpace(MARGIN + 30);
+    const right = PAGE_SIZE[0] - MARGIN;
+    const draw = (text: string, x: number, alignRight = false) =>
+      this.page.drawText(text, { x: alignRight ? right - this.bold.widthOfTextAtSize(text, 8.5) : x, y: this.y, size: 8.5, font: this.bold, color: MUTED });
+    draw("ITEM", MARGIN);
+    draw("TYPE", MARGIN + 350);
+    draw("QUOTE", MARGIN + 410);
+    draw("AMOUNT", 0, true);
+    this.y -= 5;
+    this.page.drawLine({ start: { x: MARGIN, y: this.y }, end: { x: right, y: this.y }, thickness: 0.5, color: RULE });
+    this.y -= 12;
+  }
+
+  // One estimate line: an indented, wrapped title with its type, Quote In mark
+  // and amount. A long title wraps instead of being cut off.
+  itemRow(row: { indent: number; text: string; type?: string; quoted?: boolean; amount: string; bold?: boolean }) {
+    const size = 10;
+    const x = MARGIN + row.indent * 14;
+    const lines = this.wrap(this.safe(row.text), 335 - row.indent * 14, size);
+    this.ensureSpace(MARGIN + 13 * lines.length + 6);
+    const font = row.bold ? this.bold : this.font;
+    lines.forEach((line, i) => this.page.drawText(line, { x, y: this.y - i * 13, size, font, color: INK }));
+    if (row.type) this.page.drawText(this.safe(row.type), { x: MARGIN + 350, y: this.y, size: 9, font: this.font, color: MUTED });
+    if (row.quoted) this.page.drawText("Quote In", { x: MARGIN + 410, y: this.y, size: 9, font: this.bold, color: rgb(0.02, 0.47, 0.27) });
+    const amount = this.safe(row.amount);
+    this.page.drawText(amount, { x: PAGE_SIZE[0] - MARGIN - font.widthOfTextAtSize(amount, size), y: this.y, size, font, color: INK });
+    this.y -= 13 * lines.length + 3;
+  }
+
+  // A private note under a line, one paragraph per line break.
+  noteUnder(text: string, indent: number) {
+    for (const paragraph of text.split(/\r?\n/)) {
+      if (!paragraph.trim()) continue;
+      for (const line of this.wrap(this.safe(paragraph), 490 - indent * 14, 9)) {
+        this.ensureSpace();
+        this.page.drawText(line, { x: MARGIN + indent * 14 + 8, y: this.y, size: 9, font: this.font, color: rgb(0.55, 0.33, 0) });
+        this.y -= 11.5;
+      }
+    }
+    this.y -= 2;
+  }
+
   // A line to sign on, with a shorter one for the date beside it.
   signature(label: string) {
     this.ensureSpace(MARGIN + 50);
@@ -851,6 +900,125 @@ export async function buildClientEstimatePdf(data: ClientEstimateData): Promise<
     }
     b.rule();
     b.row("Total with change orders", formatCents(data.totalCents + data.changeOrders.reduce((s, o) => s + o.priceCents, 0)), { bold: true });
+  }
+  return b.save();
+}
+
+export interface InternalEstimateData {
+  projectName: string;
+  jobNumber: string | null;
+  contractorName: string;
+  clientNames: string[];
+  address: string | null;
+  summary: string | null;
+  generatedAt: string;
+  totals: { costCents: number; profitCents: number; contingencyCents: number; priceCents: number; changePriceCents: number };
+  phases: {
+    number: number;
+    name: string;
+    costCents: number;
+    profitCents: number;
+    contingencyCents: number;
+    priceCents: number;
+    trades: {
+      number: number;
+      name: string;
+      sqft: number | null;
+      notes: string | null;
+      totalCents: number;
+      // The category's own line is its row, so its type, Quote In and notes ride on that row.
+      own: { kind: string; quoted: boolean; notes: string | null } | null;
+      lines: { number: string; level: number; title: string; kind: string; quoted: boolean; totalCents: number; notes: string | null; changeOrder: boolean }[];
+    }[];
+  }[];
+  changeOrders: { code: string; description: string; costCents: number; priceCents: number; dueWhen: string }[];
+  schedule: { label: string; dueWhen: string; amountCents: number }[];
+}
+
+const KIND_NAMES: Record<string, string> = { LABOR: "Labor", MATERIAL: "Material", OTHER: "Other" };
+
+// The whole estimate for your own use: every phase, category and line with its
+// figure, notes, which prices are real quotes, profit, contingency and the
+// payment schedule. Not for the client: it shows cost and profit.
+export async function buildInternalEstimatePdf(data: InternalEstimateData): Promise<Uint8Array> {
+  const b = await PdfBuilder.create();
+  const t = data.totals;
+
+  b.heading(data.projectName);
+  b.text("Internal estimate (not for the client)", { size: 13, color: INK });
+  if (data.jobNumber) b.text(`Job number: ${data.jobNumber}`);
+  b.text(`Contractor: ${data.contractorName}`);
+  if (data.clientNames.length > 0) b.text(`Client: ${data.clientNames.join(", ")}`);
+  if (data.address) b.text(data.address);
+  b.text(`Prepared: ${data.generatedAt}`);
+  if (data.summary) {
+    b.gap(6);
+    b.subheading("Project summary");
+    b.paragraph(data.summary);
+  }
+
+  b.gap(8);
+  b.subheading("Summary");
+  b.row("Estimated cost", formatCents(t.costCents));
+  b.row("Profit", formatCents(t.profitCents));
+  b.row("Contingency", formatCents(t.contingencyCents));
+  b.rule();
+  b.row("Client price", formatCents(t.priceCents), { bold: true });
+  if (t.changePriceCents > 0) b.text(`Includes ${formatCents(t.changePriceCents)} of change orders.`, { size: 9 });
+
+  for (const phase of data.phases) {
+    b.gap(10);
+    b.keep(90);
+    b.row(`Phase ${phase.number}: ${phase.name}`, formatCents(phase.priceCents), { bold: true });
+    if (phase.trades.length === 0) {
+      b.text("Nothing in this phase yet.", { size: 10 });
+      continue;
+    }
+    b.itemHeads();
+    for (const trade of phase.trades) {
+      b.itemRow({
+        indent: 0,
+        text: `${trade.number}  ${trade.name}${trade.sqft ? `  (${trade.sqft.toLocaleString("en-US")} sq ft)` : ""}`,
+        type: trade.own ? KIND_NAMES[trade.own.kind] : undefined,
+        quoted: trade.own?.quoted,
+        amount: formatCents(trade.totalCents),
+        bold: true,
+      });
+      if (trade.notes) b.noteUnder(trade.notes, 0);
+      if (trade.own?.notes) b.noteUnder(trade.own.notes, 0);
+      for (const line of trade.lines) {
+        b.itemRow({
+          indent: line.level,
+          text: `${line.number}  ${line.title}`,
+          type: line.changeOrder ? "Change order" : KIND_NAMES[line.kind],
+          quoted: line.quoted,
+          amount: formatCents(line.totalCents),
+        });
+        if (line.notes) b.noteUnder(line.notes, line.level);
+      }
+    }
+    b.gap(4);
+    b.keep(90);
+    b.rule();
+    b.row("Cost", formatCents(phase.costCents));
+    b.row("Profit", formatCents(phase.profitCents));
+    b.row("Contingency", formatCents(phase.contingencyCents));
+    b.row("Phase price", formatCents(phase.priceCents), { bold: true });
+  }
+
+  if (data.changeOrders.length > 0) {
+    b.gap(12);
+    b.subheading("Change orders");
+    for (const o of data.changeOrders) {
+      b.row(`${o.code}  (your cost ${formatCents(o.costCents)}, due ${o.dueWhen})`, formatCents(o.priceCents), { bold: true });
+      b.paragraph(o.description);
+    }
+  }
+
+  if (data.schedule.length > 0) {
+    b.gap(12);
+    b.subheading("Payment schedule");
+    for (const s of data.schedule) b.row(`${s.label}  (${s.dueWhen})`, formatCents(s.amountCents));
   }
   return b.save();
 }

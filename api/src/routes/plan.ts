@@ -10,7 +10,8 @@ import { prisma } from "../lib/prisma";
 import { ah } from "../lib/asyncHandler";
 import { percentAmounts, priceFor, suggestPayments } from "../lib/estimate";
 import { shareOut } from "../lib/allocate";
-import { buildClientEstimatePdf } from "../lib/pdf";
+import { buildClientEstimatePdf, buildInternalEstimatePdf } from "../lib/pdf";
+import { numberedLines, ownLine } from "../lib/lineNumbers";
 
 const router = Router({ mergeParams: true });
 
@@ -620,6 +621,97 @@ router.put(
       prisma.project.update({ where: { id: projectId }, data: { drawMode: mode } }),
     ]);
     await reply(req, res);
+  }),
+);
+
+// --- Your own copy -----------------------------------------------------------
+
+// Everything, prices and notes included. For the contractor only.
+router.get(
+  "/internal-pdf",
+  ah(async (req, res) => {
+    const project = req.project!;
+    const plan = await loadPlan(project.id);
+    const owner = await prisma.user.findUnique({ where: { id: project.userId } });
+    const extra = Array.isArray(project.extraContacts) ? (project.extraContacts as { name?: string }[]) : [];
+    const phaseName = (id: string | null) => {
+      const i = plan.phases.findIndex((p) => p.id === id);
+      return i < 0 ? "a removed phase" : `Phase ${i + 1}: ${plan.phases[i].name}`;
+    };
+    const dueWhen = (timing: string, phaseId: string | null) =>
+      timing === "SIGNING" ? "on signing" : timing === "END" ? "at end of job" : `before ${phaseName(phaseId)}`;
+    const position = (timing: string, phaseId: string | null) =>
+      timing === "SIGNING" ? -1 : timing === "END" ? plan.phases.length : plan.phases.findIndex((p) => p.id === phaseId);
+
+    const bytes = await buildInternalEstimatePdf({
+      projectName: project.name,
+      jobNumber: project.jobNumber,
+      contractorName: owner?.name ?? "Unknown",
+      clientNames: [project.clientName, ...extra.map((c) => c.name)].filter((n): n is string => Boolean(n)),
+      address: project.address,
+      summary: project.description,
+      generatedAt: new Date().toISOString().slice(0, 10),
+      totals: {
+        costCents: plan.totals.linesCents,
+        profitCents: plan.totals.profitCents,
+        contingencyCents: plan.totals.contingencyCents,
+        priceCents: plan.totals.priceCents,
+        changePriceCents: plan.totals.changePriceCents,
+      },
+      phases: plan.phases.map((p, i) => ({
+        number: i + 1,
+        name: p.name,
+        costCents: p.linesCents,
+        profitCents: p.profitCents,
+        contingencyCents: p.contingencyCents,
+        priceCents: p.priceCents,
+        trades: p.trades.map((t, n) => {
+          const own = ownLine(t);
+          return {
+            number: n + 1,
+            name: t.name,
+            sqft: t.sqft,
+            notes: t.notes,
+            totalCents: t.totalCents,
+            own: own ? { kind: own.kind, quoted: own.quoted, notes: own.notes } : null,
+            lines: numberedLines(t, n + 1).map(({ line, number, level }) => ({
+              number,
+              level,
+              title: line.title,
+              kind: line.kind,
+              quoted: line.quoted,
+              totalCents: line.totalCents,
+              notes: line.notes,
+              changeOrder: line.changeOrderId !== null,
+            })),
+          };
+        }),
+      })),
+      changeOrders: plan.changeOrders.map((o) => ({
+        code: o.code,
+        description: o.description,
+        costCents: o.costCents,
+        priceCents: o.priceCents,
+        dueWhen: dueWhen(o.timing, o.duePhaseId),
+      })),
+      // Draws and change orders in the order they fall due.
+      schedule: [
+        ...plan.milestones.map((m) => ({
+          label: plan.drawMode === "PERCENT" ? `${m.label} ${(m.percentBps ?? 0) / 100}%` : m.label,
+          timing: m.timing,
+          phaseId: m.phaseId,
+          amountCents: m.dueCents,
+        })),
+        ...plan.changeOrders.map((o) => ({ label: `Change order ${o.code}`, timing: o.timing, phaseId: o.duePhaseId, amountCents: o.priceCents })),
+      ]
+        .sort((a, b) => position(a.timing, a.phaseId) - position(b.timing, b.phaseId))
+        .map((s) => ({ label: s.label, dueWhen: dueWhen(s.timing, s.phaseId), amountCents: s.amountCents })),
+    });
+
+    const safeName = project.name.replace(/[^a-z0-9-_ ]/gi, "");
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${safeName}-internal-estimate.pdf"`);
+    res.send(Buffer.from(bytes));
   }),
 );
 
