@@ -97,7 +97,8 @@ export function ProjectDetail() {
 
   const prefix = basePath(view.readOnly, view.targetUserId);
   const tabClass = ({ isActive }: { isActive: boolean }) =>
-    `whitespace-nowrap border-b-2 pb-2 text-xs font-medium sm:px-1 sm:text-sm ${isActive ? "border-indigo-600 text-indigo-600" : "border-transparent text-slate-500 hover:text-slate-700"}`;
+    // The tab you are on is a solid block, so it is plain which one it is.
+    `flex-1 whitespace-nowrap rounded-md px-1 py-2 text-center text-[11px] font-semibold sm:flex-none sm:px-4 sm:text-sm ${isActive ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100"}`;
 
   const outletContext: ProjectDetailContext = { project, categories, reloadCategories: loadCategories, readOnly: view.readOnly, tradesVersion };
 
@@ -161,18 +162,18 @@ export function ProjectDetail() {
         </div>
       </div>
 
-      <div className="flex justify-between gap-2 overflow-x-auto border-b border-slate-200 sm:justify-start sm:gap-6">
+      <div className="flex overflow-x-auto rounded-lg bg-slate-200 p-1 sm:w-fit sm:gap-1">
         <NavLink to="estimate" className={tabClass}>
           Estimator
+        </NavLink>
+        <NavLink to="actuals" className={tabClass}>
+          Actuals
         </NavLink>
         {project.isPhased && (
           <NavLink to="change-orders" className={tabClass}>
             Change Orders
           </NavLink>
         )}
-        <NavLink to="actuals" className={tabClass}>
-          Actuals
-        </NavLink>
         <NavLink to="comparison" className={tabClass}>
           Comparison
         </NavLink>
