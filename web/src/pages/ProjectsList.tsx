@@ -124,6 +124,12 @@ export function ProjectsList() {
                   )}
                 </div>
               </div>
+              {p.isOwner === false && p.ownerName && (
+                <span className="self-start rounded-sm bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800">Shared with you · owner {p.ownerName}</span>
+              )}
+              {p.isOwner !== false && (p.sharedWithCount ?? 0) > 0 && (
+                <span className="self-start rounded-sm bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800">Shared with {p.sharedWithCount}</span>
+              )}
               {p.description && <p className="line-clamp-2 text-sm text-slate-500">{p.description}</p>}
               {p.clientName && <span className="text-xs text-slate-500">Client: {p.clientName}</span>}
               {p.address && (

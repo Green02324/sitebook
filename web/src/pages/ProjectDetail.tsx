@@ -6,6 +6,7 @@ import { ProjectStatusBadge } from "../components/ProjectStatusBadge";
 import { Modal } from "../components/Modal";
 import { ProjectForm, type ProjectFormPayload } from "../components/ProjectForm";
 import { BackLink } from "../components/BackLink";
+import { ShareSection } from "../components/ShareSection";
 import { formatCents } from "../lib/money";
 import { mapsUrl } from "../lib/maps";
 import { phaseLabel } from "../lib/phase";
@@ -39,7 +40,9 @@ export function ProjectDetail() {
 
   // Which child tab is showing, read from the URL rather than tracked in
   // state so a direct link or a back/forward step stays in sync.
-  const activeTab: "estimate" | "change-orders" | "actuals" | "comparison" | "reports" = location.pathname.endsWith("/reports")
+  const activeTab: "estimate" | "change-orders" | "actuals" | "comparison" | "reports" | "history" = location.pathname.endsWith("/history")
+    ? "history"
+    : location.pathname.endsWith("/reports")
     ? "reports"
     : location.pathname.endsWith("/change-orders")
     ? "change-orders"
@@ -115,11 +118,14 @@ export function ProjectDetail() {
             <ProjectStatusBadge status={project.status} />
           </div>
           {project.jobNumber && <div className="mt-1 text-xs font-medium text-slate-500">Job {project.jobNumber}</div>}
+          {project.isOwner === false && project.ownerName && (
+            <div className="mt-1 inline-block rounded-sm bg-sky-100 px-1.5 py-0.5 text-xs font-semibold text-sky-800">Shared with you · owner {project.ownerName}</div>
+          )}
           {project.description && <p className="mt-1 whitespace-pre-line text-sm text-slate-500">{project.description}</p>}
           <ProjectInfoLine project={project} />
         </div>
         <div className="flex flex-wrap gap-2">
-          {activeTab === "reports" || activeTab === "change-orders" || (activeTab === "actuals" && project.isPhased) ? null : activeTab === "actuals" ? (
+          {activeTab === "reports" || activeTab === "history" || activeTab === "change-orders" || (activeTab === "actuals" && project.isPhased) ? null : activeTab === "actuals" ? (
             <NavLink
               to={`${prefix}/projects/${projectId}/report`}
               className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
@@ -151,7 +157,7 @@ export function ProjectDetail() {
               Categories
             </button>
           )}
-          {!view.readOnly && (
+          {!view.readOnly && project.isOwner !== false && (
             <button
               onClick={() => setShowDelete(true)}
               className="rounded-md border border-rose-300 px-3 py-1.5 text-sm font-medium text-rose-700 hover:bg-rose-50"
@@ -182,6 +188,9 @@ export function ProjectDetail() {
             Reports
           </NavLink>
         )}
+        <NavLink to="history" className={tabClass}>
+          History
+        </NavLink>
       </div>
 
       <Outlet context={outletContext} />
@@ -201,6 +210,16 @@ export function ProjectDetail() {
       {showEdit && (
         <Modal title="Edit Project" onClose={() => setShowEdit(false)} wide>
           <ProjectForm initial={project} submitLabel="Save" onCancel={() => setShowEdit(false)} onSubmit={handleEdit} />
+          {!view.readOnly && (
+            <ShareSection
+              projectId={project.id}
+              onOwnerChanged={() => {
+                setShowEdit(false);
+                api.get<Project>(`/projects/${projectId}`).then(setProject);
+              }}
+              onLeft={() => navigate(`${prefix}/projects`)}
+            />
+          )}
         </Modal>
       )}
 

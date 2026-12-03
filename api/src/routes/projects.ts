@@ -11,6 +11,8 @@ import transactionsRouter from "./transactions";
 import planRouter, { loadPlan } from "./plan";
 import jobRouter from "./job";
 import changeOrdersRouter from "./changeOrders";
+import sharingRouter, { historyRouter } from "./sharing";
+import { trackChanges, note, whoIs } from "../lib/history";
 import { parseOutline } from "../lib/outline";
 import { contractorDisplay } from "../lib/contractor";
 import type { Prisma, ProjectStatus } from "@prisma/client";
@@ -33,7 +35,8 @@ router.use(requireAuth, withEffectiveUser);
 
 router.param("id", (req, res, next, id) => {
   prisma.project
-    .findFirst({ where: { id, userId: req.effectiveUserId } })
+    // The owner, or anyone the job has been shared with.
+    .findFirst({ where: { id, OR: [{ userId: req.effectiveUserId }, { collaborators: { some: { userId: req.effectiveUserId } } }] } })
     .then((project) => {
       if (!project) {
         res.status(404).json({ error: "Project not found" });
@@ -49,11 +52,18 @@ router.get(
   "/",
   ah(async (req, res) => {
     const projects = await prisma.project.findMany({
-      where: { userId: req.effectiveUserId },
+      where: { OR: [{ userId: req.effectiveUserId }, { collaborators: { some: { userId: req.effectiveUserId } } }] },
       orderBy: { createdAt: "asc" },
-      include: { _count: { select: { transactions: true } } },
+      include: { _count: { select: { transactions: true } }, user: { select: { name: true } }, collaborators: { select: { userId: true } } },
     });
-    res.json(projects);
+    res.json(
+      projects.map(({ user, collaborators, ...project }) => ({
+        ...project,
+        isOwner: project.userId === req.effectiveUserId,
+        ownerName: user.name,
+        sharedWithCount: collaborators.length,
+      })),
+    );
   }),
 );
 
@@ -80,6 +90,7 @@ router.post(
         userId: req.user!.id,
       },
     });
+    await note(project.id, await whoIs(req.user!.id), "Project", "Created the job");
     res.status(201).json(project);
   }),
 );
@@ -227,13 +238,21 @@ router.post(
     );
 
     const project = await prisma.project.findUniqueOrThrow({ where: { id: projectId } });
+    await note(project.id, await whoIs(req.user!.id), "Project", "Created the job");
     res.status(201).json(project);
   }),
 );
 
-router.get("/:id", (req, res) => {
-  res.json(req.project);
-});
+// Everything below this line is about one job, so changes to it are written to its history.
+router.use("/:id", trackChanges);
+
+router.get(
+  "/:id",
+  ah(async (req, res) => {
+    const owner = await prisma.user.findUnique({ where: { id: req.project!.userId }, select: { name: true } });
+    res.json({ ...req.project, isOwner: req.project!.userId === req.effectiveUserId, ownerName: owner?.name ?? null });
+  }),
+);
 
 router.put(
   "/:id",
@@ -265,6 +284,10 @@ router.put(
 router.delete(
   "/:id",
   ah(async (req, res) => {
+    if (req.project!.userId !== req.user!.id) {
+      res.status(403).json({ error: "Only the job owner can delete it" });
+      return;
+    }
     await prisma.project.delete({ where: { id: req.project!.id } });
     res.status(204).end();
   }),
@@ -505,6 +528,8 @@ async function buildReportData(req: Request, detailed = false): Promise<ReportDa
   };
 }
 
+router.use("/:id/sharing", sharingRouter);
+router.use("/:id/history", historyRouter);
 router.use("/:id/plan", planRouter);
 router.use("/:id/job", jobRouter);
 router.use("/:id/change-orders", changeOrdersRouter);

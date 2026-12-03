@@ -58,6 +58,31 @@ export interface Project {
   createdAt: string;
   updatedAt: string;
   _count?: { transactions: number };
+  // Sharing: whether the signed-in person owns the job, who does, and how many others have it.
+  isOwner?: boolean;
+  ownerName?: string | null;
+  sharedWithCount?: number;
+}
+
+export interface Person {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface SharingState {
+  isOwner: boolean;
+  owner: Person;
+  collaborators: Person[];
+  canAdd: Person[];
+}
+
+export interface HistoryEntry {
+  id: string;
+  actorName: string;
+  area: "Estimate" | "Actuals" | "Change orders" | "Project" | "Sharing";
+  summary: string;
+  createdAt: string;
 }
 
 export interface Category {

@@ -53,6 +53,11 @@ model User {
   consultingRateCents Int?
   consultingEngagements ConsultingEngagement[]
   projectTypes          ProjectType[]
+  // Jobs other people have shared with this user, and the people an admin has
+  // listed as this user's usual collaborators.
+  collaborations        ProjectCollaborator[]
+  usualCollaborators    UsualCollaborator[]  @relation("CollaboratorOwner")
+  usualCollaboratorOf   UsualCollaborator[]  @relation("CollaboratorPerson")
   // The business details printed on estimates, contracts and change orders.
   companyName           String?
   companyAddress        String?
@@ -128,8 +133,53 @@ model Project {
   changeOrders         ChangeOrder[]
   // Last change order number handed out; never reused, even after a delete.
   changeOrderCount     Int                @default(0)
+  collaborators        ProjectCollaborator[]
+  history              ProjectHistory[]
 
   @@index([userId, createdAt])
+}
+
+// Someone besides the owner who works on a job. The owner (Project.userId) is
+// always one person; everyone else with access is a row here.
+model ProjectCollaborator {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([projectId, userId])
+  @@index([userId])
+}
+
+// Set by an admin: the people an owner may pick from when sharing a job.
+model UsualCollaborator {
+  id             String   @id @default(cuid())
+  userId         String
+  user           User     @relation("CollaboratorOwner", fields: [userId], references: [id], onDelete: Cascade)
+  collaboratorId String
+  collaborator   User     @relation("CollaboratorPerson", fields: [collaboratorId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+
+  @@unique([userId, collaboratorId])
+  @@index([collaboratorId])
+}
+
+// One plain-language line per change made to a job: who, when, what.
+model ProjectHistory {
+  id        String   @id @default(cuid())
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // The name is kept as it was, so the line still reads right if the account is removed.
+  userId    String?
+  actorName String
+  // "Estimate", "Actuals", "Change orders", "Project" or "Sharing".
+  area      String
+  summary   String
+  createdAt DateTime @default(now())
+
+  @@index([projectId, createdAt])
 }
 
 model Category {

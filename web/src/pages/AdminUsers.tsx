@@ -130,6 +130,81 @@ function EditUserModal({
   );
 }
 
+// The admin picks, for one person, who they usually work with. That person can
+// then share a job with anyone on this list, one job at a time.
+function CollaboratorsModal({ user, everyone, onClose }: { user: UserWithProjectCount; everyone: UserWithProjectCount[]; onClose: () => void }) {
+  const [chosen, setChosen] = useState<Set<string> | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .get<{ collaboratorIds: string[] }>(`/users/${user.id}/collaborators`)
+      .then((r) => setChosen(new Set(r.collaboratorIds)))
+      .catch((e) => setError((e as Error).message));
+  }, [user.id]);
+
+  const others = everyone.filter((u) => u.id !== user.id && !u.deactivatedAt);
+
+  function toggle(id: string) {
+    setChosen((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  async function save() {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.put(`/users/${user.id}/collaborators`, { collaboratorIds: [...(chosen ?? [])] });
+      onClose();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal title={`${user.name}'s collaborators`} onClose={onClose}>
+      <p className="mb-3 text-sm text-slate-600">
+        {user.name.split(" ")[0]} can share a job with anyone checked here. People already on a job stay on it if you uncheck them.
+      </p>
+      {!chosen ? (
+        <div className="text-sm text-slate-500">{error ?? "Loading…"}</div>
+      ) : others.length === 0 ? (
+        <div className="text-sm text-slate-500">There is nobody else to choose yet.</div>
+      ) : (
+        <ul className="flex flex-col divide-y divide-slate-100 rounded-md border border-slate-200">
+          {others.map((o) => (
+            <li key={o.id}>
+              <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
+                <input type="checkbox" checked={chosen.has(o.id)} onChange={() => toggle(o.id)} className="h-4 w-4" />
+                <span className="min-w-0">
+                  <span className="block text-sm font-medium text-slate-900">{o.name}</span>
+                  <span className="block truncate text-xs text-slate-500">{o.email}</span>
+                </span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+      {chosen && error && <div className="mt-2 text-sm text-rose-600">{error}</div>}
+      <div className="mt-4 flex justify-end gap-2">
+        <button type="button" onClick={onClose} className="rounded-md border border-slate-300 px-4 py-1.5 text-sm font-medium text-slate-700">
+          Cancel
+        </button>
+        <button type="button" onClick={save} disabled={!chosen || saving} className="rounded-md bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white disabled:opacity-50">
+          {saving ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
 export function AdminUsers() {
   // ADMIN_READONLY reaches this page but changes nothing; the API enforces the
   // same rule, so hiding the controls is presentation, not the guard.
@@ -144,6 +219,7 @@ export function AdminUsers() {
   const [error, setError] = useState<string | null>(null);
   const [tempPassword, setTempPassword] = useState<IssuedCredential | null>(null);
   const [editingUser, setEditingUser] = useState<UserWithProjectCount | null>(null);
+  const [collabUser, setCollabUser] = useState<UserWithProjectCount | null>(null);
   const [resettingId, setResettingId] = useState<string | null>(null);
 
   function load() {
@@ -313,6 +389,9 @@ export function AdminUsers() {
                   <button onClick={() => setEditingUser(u)} className="text-xs font-medium text-indigo-600">
                     Edit
                   </button>
+                  <button onClick={() => setCollabUser(u)} className="text-xs font-medium text-indigo-600">
+                    Collaborators
+                  </button>
                   <button onClick={() => handleResetPassword(u)} disabled={resettingId === u.id} className="text-xs font-medium text-amber-700 disabled:opacity-50">
                     {resettingId === u.id ? "Resetting…" : "Reset password"}
                   </button>
@@ -372,6 +451,9 @@ export function AdminUsers() {
                         <button onClick={() => setEditingUser(u)} className="mr-3 text-xs font-medium text-indigo-600 hover:underline">
                           Edit
                         </button>
+                        <button onClick={() => setCollabUser(u)} className="mr-3 text-xs font-medium text-indigo-600 hover:underline">
+                          Collaborators
+                        </button>
                         <button
                           onClick={() => handleResetPassword(u)}
                           disabled={resettingId === u.id}
@@ -398,6 +480,7 @@ export function AdminUsers() {
 
       <StorageCard />
 
+      {collabUser && <CollaboratorsModal user={collabUser} everyone={users} onClose={() => setCollabUser(null)} />}
       {editingUser && <EditUserModal user={editingUser} onClose={() => setEditingUser(null)} onSaved={load} />}
     </div>
   );

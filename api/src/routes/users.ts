@@ -193,6 +193,37 @@ router.get(
   }),
 );
 
+// The people an owner may pick from when sharing a job. Only an admin sets
+// this; removing someone here doesn't take them off jobs already shared.
+router.get(
+  "/:id/collaborators",
+  requireAdminView,
+  ah(async (req, res) => {
+    const rows = await prisma.usualCollaborator.findMany({ where: { userId: req.params.id }, select: { collaboratorId: true } });
+    res.json({ collaboratorIds: rows.map((r) => r.collaboratorId) });
+  }),
+);
+
+router.put(
+  "/:id/collaborators",
+  requireAdmin,
+  ah(async (req, res) => {
+    const owner = await prisma.user.findUnique({ where: { id: req.params.id } });
+    if (!owner) {
+      res.status(404).json({ error: "Not found" });
+      return;
+    }
+    const wanted = Array.isArray(req.body?.collaboratorIds) ? [...new Set((req.body.collaboratorIds as unknown[]).filter((x): x is string => typeof x === "string"))] : [];
+    const people = await prisma.user.findMany({ where: { id: { in: wanted }, deactivatedAt: null } });
+    const ids = people.map((p) => p.id).filter((id) => id !== owner.id);
+    await prisma.$transaction([
+      prisma.usualCollaborator.deleteMany({ where: { userId: owner.id } }),
+      prisma.usualCollaborator.createMany({ data: ids.map((collaboratorId) => ({ userId: owner.id, collaboratorId })) }),
+    ]);
+    res.json({ collaboratorIds: ids });
+  }),
+);
+
 router.post(
   "/",
   requireAdmin,
